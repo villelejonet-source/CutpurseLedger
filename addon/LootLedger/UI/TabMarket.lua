@@ -173,21 +173,44 @@ local function Render(view)
     rows[#rows + 1] = { kind = "note", text = "History started " .. (h.daily.labels[1] and LABEL.day(h.daily.labels[1]) or "today") .. ". Movement shows up from the second day." }
   end
 
-  -- Weekly pattern
+  -- Day by day: each of the last 7 days against the day before, so the swings of a
+  -- new server are visible right away (the weekly pattern below needs 2+ weeks).
+  local vals, labels, days = h.daily.values, h.daily.labels, {}
+  for i = #vals, 2, -1 do
+    if #days == 7 then break end
+    local v, prev = vals[i], vals[i - 1]
+    local d = labels[i] and date("*t", DateTime(labels[i]))
+    table.insert(days, 1, {
+      label = d and P.DAY_SHORT[(d.wday + 5) % 7 + 1] or "?",
+      value = (v and prev and prev > 0) and (v / prev - 1) or nil,
+    })
+  end
+  if #days > 0 then
+    rows[#rows + 1] = { kind = "section", text = "Day by day", right = T.Color("vs the day before", C.muted) }
+    local bars = {}
+    for i, b in ipairs(days) do
+      bars[i] = { label = b.label, value = b.value, text = b.value and Pct(b.value, true) or nil,
+        color = not b.value and { 0.55, 0.55, 0.6, 1 } or b.value >= 0 and C.green or C.red }
+    end
+    rows[#rows + 1] = { kind = "bars", bars = bars, height = 120 }
+    rows[#rows + 1] = { kind = "note", text = "Each day's average price against the day before. The last day is still running (days are UTC)." }
+  end
+
+  -- Weekly pattern: only once it has held for 2+ weeks (single days are mostly noise).
   local wk = P.WeekdayAdvice(h)
   rows[#rows + 1] = { kind = "section", text = "Weekly pattern",
     right = T.Color(h.weeks .. (h.weeks == 1 and " week" or " weeks") .. " of data", C.muted) }
-  local bars = {}
-  for i = 1, 7 do
-    local v = h.weekday[i]
-    local color = { 0.55, 0.55, 0.6, 1 }
-    if wk then
+  if wk then
+    local bars = {}
+    for i = 1, 7 do
+      local v = h.weekday[i]
+      local color = { 0.55, 0.55, 0.6, 1 }
       for _, b in ipairs(wk.best) do if b == i then color = C.green end end
       for _, w in ipairs(wk.worst) do if w == i then color = C.red end end
+      bars[i] = { label = P.DAY_SHORT[i], value = v or nil, text = v and Pct(v, true) or nil, color = color }
     end
-    bars[i] = { label = P.DAY_SHORT[i], value = v or nil, text = v and Pct(v, true) or nil, color = color }
+    rows[#rows + 1] = { kind = "bars", bars = bars, height = 120 }
   end
-  rows[#rows + 1] = { kind = "bars", bars = bars, height = 120 }
 
   if wk then
     local base = normal or ah
