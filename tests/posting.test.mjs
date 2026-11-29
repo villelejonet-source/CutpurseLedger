@@ -292,3 +292,34 @@ test("Market tab: the 24h auction row says where the chance comes from", () => {
   assert.match(row(FILL), /^chance from 10 days of this AH; deposit .* \| 80% sells, /);
   assert.match(row(undefined), /^chance: estimate; deposit .* \| 100% sells, /);
 });
+
+test("Market tab: day by day shows each of the last 7 days against the day before; no weekday bars without a pattern", () => {
+  const TOC = fs.readFileSync(path.join(ADDON, "LootLedger.toc"), "utf8")
+    .split(/\r?\n/).filter((l) => l.endsWith(".lua")).map((l) => l.replace(/\\/g, "/"));
+  const UI = `
+    tinsert, tremove = table.insert, table.remove
+    wipe = function(t) for k in pairs(t) do t[k] = nil end return t end
+    SlashCmdList = {}; StaticPopupDialogs = {}; UISpecialFrames = {}
+    IsShiftKeyDown, IsControlKeyDown, IsAltKeyDown = function() return false end, function() return false end, function() return false end
+  `;
+  const { run, get } = vm({ before: UI, files: TOC });
+  // Sun 22 .. Sun 29 Nov 2026: 8 days, one missing (Wed 25)
+  const days = ["2026-11-22", "2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29"];
+  const vals = [1000, 1100, 990, null, 1000, 1200, 900, 909];
+  run(`local h = LootLedgerPrices.houses[113]
+    h.dayLabels = { ${days.map((d) => `"${d}"`).join(", ")} }
+    h.hist[${ID}] = "d=${vals.map((v) => (v == null ? "" : v.toString(36))).join(",")};t=0,${(1000).toString(36)},,"
+    ns.Prices.ClearCache()
+    ns.ui.marketItem = ${ID}; ROWS = ns.GetTab("market").render("item")
+    OUT, WEEKBARS = {}, 0
+    local section
+    for _, r in ipairs(ROWS) do
+      if r.kind == "section" then section = r.text end
+      if r.kind == "bars" and section == "Day by day" then
+        for _, b in ipairs(r.bars) do OUT[#OUT + 1] = b.label .. " " .. (b.text or "-") end
+      elseif r.kind == "bars" and section == "Weekly pattern" then WEEKBARS = WEEKBARS + 1 end
+    end
+    OUT = table.concat(OUT, ", ")`);
+  assert.equal(get("OUT"), "Mon +10.0%, Tue -10.0%, Wed -, Thu -, Fri +20.0%, Sat -25.0%, Sun +1.0%");
+  assert.equal(get("WEEKBARS"), 0, "no weekday bars until the pattern is reliable");
+});
