@@ -1,0 +1,53 @@
+# BigWigs packager settings (used by .github/workflows/release.yml).
+# https://github.com/BigWigsMods/packager/wiki/Preparing-the-PackageMeta-File
+#
+# The addon lives in addon/LootLedger. move-folders lifts it to the top of the
+# zip, so it unpacks as Interface/AddOns/LootLedger. Everything else in the repo
+# is dev-only and listed under ignore.
+
+package-as: LootLedger
+
+move-folders:
+  LootLedger/addon/LootLedger: LootLedger
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+# Uncomment when uploading to CurseForge (see release.yml): players then get the
+# prices addon with it, like addon.yml's --requires does today.
+# required-dependencies:
+#   - cutpurse-ledger-prices-eu
+
+ignore:
+  # Notes and tooling for development
+  - CLAUDE.md
+  - REVIEW.md
+  - NOTES.md
+  - PLAN.md
+  - README.md
+  - CHANGELOG.md
+  - check.ps1
+  - .luacheckrc
+  - .editorconfig
+  - .vscode
+  - .claude
+  - .mcp.json
+  - .github
+  - .gitattributes
+  - .gitignore
+  # Tests, price feed, scripts and store assets
+  - tools
+  - spec
+  - tests
+  - poller
+  - scripts
+  - docs
+  - media
+  - out
+  - dist
+  - history
+  - node_modules
+  - package.json
+  - package-lock.json
+  - "*.log"

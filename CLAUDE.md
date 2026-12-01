@@ -10,7 +10,7 @@ The in-game name is "Cutpurse Ledger". The folder, saved variables, frame names 
 
 - **Game:** WoW: Forever (`World of Warcraft\_forever_\Interface\AddOns`), EU region, ruleset "Normal". The Blizzard API namespace is `dynamic-forever-eu`.
 - **Interface:** `## Interface: 16001` in [addon/LootLedger/LootLedger.toc](addon/LootLedger/LootLedger.toc). The generated `LootLedger_Prices.toc` uses the same number.
-- **Addon version:** `## Version: 3.16.0`. Bumping it triggers the CurseForge upload (see §6).
+- **Addon version:** `## Version: 3.16.0`, plain text on purpose: `prices.yml` and `addon.yml` read it with `sed`, so it must not become `@project-version@`. Bumping it triggers the CurseForge upload (see §6).
 - Code comments say Forever "runs the modern client": `C_Item`, `C_Container`, `C_AuctionHouse`, `TooltipDataProcessor`, and no global `GetItemInfo`. Almost every API call still has a classic fallback branch. **Unsure:** I cannot confirm which retail/classic build Interface 16001 matches. Treat the "unverified on WoW: Forever" notes in the code (§7) as open.
 
 ## 3. Architecture
@@ -22,7 +22,9 @@ The in-game name is "Cutpurse Ledger". The folder, saved variables, frame names 
 | `addon/LootLedger/` | The addon (the only thing that ships to players) |
 | `poller/` | Node feed that builds `LootLedger_Prices` (Blizzard AH API, Saddlebag sales, history, trending, fill chances, time of week) and uploads to CurseForge. No npm packages needed at runtime. |
 | `tests/` | `node --test` tests that run the real addon Lua in a fengari VM (`tests/harness.mjs`), plus workflow YAML checks |
-| `.github/workflows/` | `test.yml` (CI), `prices.yml` (hourly feed + GitHub release), `addon.yml` (CurseForge upload on version bump) |
+| `.github/workflows/` | `test.yml` (CI), `prices.yml` (hourly feed + GitHub release), `addon.yml` (CurseForge upload on version bump), `release.yml` (addon-only GitHub release on a `vX.Y.Z` tag, BigWigs packager) |
+| `.pkgmeta` | BigWigs packager settings: lifts `addon/LootLedger` to the zip root and ignores every dev file |
+| `CHANGELOG.md` | Keep a Changelog; also the release notes for `release.yml` |
 | `scripts/update.ps1` | Windows updater for players: downloads the latest release into the AddOns folder |
 | `docs/curseforge-description.md`, `media/` | Store page text and logo |
 
@@ -241,6 +243,8 @@ Legacy only. It is read once at login for the v2 migration and then set to `nil`
 - **Release:**
   - `prices.yml` runs hourly. It tests, builds the feed, and publishes a GitHub release zip with both folders and the current `addon/LootLedger` from main. It also uploads the prices to CurseForge.
   - `addon.yml` uploads the addon to CurseForge when `## Version` changes on main.
+  - `release.yml` runs on a plain version tag (`v3.17.0`, not the hourly `v3.16.0-202612010635`). It checks that the tag matches `## Version`, runs the tests, builds the zip with the BigWigs packager (`.pkgmeta`), publishes a GitHub release with `CHANGELOG.md` as notes, then hands "latest" back to the newest hourly release so `scripts/update.ps1` keeps getting the prices. CurseForge/Wago upload in it is commented out; turning it on means turning `addon.yml` off.
+  - The hourly prune in `prices.yml` deletes only hourly releases, so version releases stay.
 
 ## 7. WoW constraints
 

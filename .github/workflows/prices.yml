@@ -207,8 +207,10 @@ jobs:
         run: |
           # publishedAt, not createdAt: createdAt is the date of the tagged commit, the
           # same for every release of one version, so sorting by it can delete the newest.
+          # Only hourly releases (v3.16.0-202612010635): version releases from
+          # release.yml (v3.16.0) are kept.
           gh release list --limit 300 --json tagName,publishedAt \
-            --jq "sort_by(.publishedAt) | reverse | .[${KEEP_RELEASES}:] | .[].tagName" |
+            --jq "[.[] | select(.tagName | test(\"^v[0-9.]+-[0-9]{12}\$\"))] | sort_by(.publishedAt) | reverse | .[${KEEP_RELEASES}:] | .[].tagName" |
           while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done
 
       # GitHub switches off schedules in public repos after 60 days without repository

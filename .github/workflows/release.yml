@@ -1,0 +1,124 @@
+name: Release
+
+# Builds the Cutpurse Ledger addon zip with the BigWigs packager and publishes it
+# as a GitHub Release when a version tag is pushed:
+#
+#   1. Move the [Unreleased] entries in CHANGELOG.md under the new version.
+#   2. Bump "## Version:" in addon/LootLedger/LootLedger.toc to the same number.
+#   3. git tag v3.17.0 && git push origin v3.17.0
+#
+# Only plain version tags (v3.17.0) start it. The hourly price releases from
+# prices.yml are tagged v3.16.0-202612010635 and do not match. What goes into the
+# zip is set in .pkgmeta. Release notes are CHANGELOG.md.
+#
+# This zip holds only the addon (no LootLedger_Prices). The hourly releases stay
+# "latest", so scripts/update.ps1 keeps installing addon + prices.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read   # raised for the package job only, below
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Same checks as test.yml. A job of its own with a read-only token and no
+  # secrets, because `npm ci` runs code from npm packages.
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Tag matches the .toc version
+        run: |
+          toc=$(sed -n 's/^## Version: *//p' addon/LootLedger/LootLedger.toc | tr -d '\r')
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$toc" != "$tag" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match ## Version: $toc in LootLedger.toc. Bump the .toc, push, and tag again."
+            exit 1
+          fi
+          echo "Releasing $toc"
+
+      - name: Tests
+        run: |
+          npm ci --no-audit --no-fund
+          node --test poller/*.test.mjs tests/*.test.mjs
+
+      - name: Lua syntax (addon)
+        run: |
+          node -e '
+            const fs = require("fs"), path = require("path"), luaparse = require("luaparse");
+            const toc = fs.readFileSync("addon/LootLedger/LootLedger.toc", "utf8").split(/\r?\n/).filter((l) => l.endsWith(".lua"));
+            for (const f of toc) luaparse.parse(fs.readFileSync(path.join("addon/LootLedger", ...f.split("\\")), "utf8"), { luaVersion: "5.1" });
+            console.log("Lua syntax ok:", toc.length, "files");'
+
+  package:
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write   # to create the GitHub Release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the packager reads tags and history
+
+      - name: Package and publish to GitHub
+        uses: BigWigsMods/packager@v2
+        with:
+          # CurseForge / Wago upload: see the notes below. Add -p / -a here when
+          # you turn them on, e.g.  args: -p 1825555 -a <wago-project-id>
+          args: ""
+        env:
+          GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+          # ----------------------------------------------------------------------
+          # Uploading to CurseForge and Wago (off for now)
+          #
+          # 1. Create the API tokens:
+          #      CurseForge: https://authors.curseforge.com/account/api-tokens
+          #      Wago:       https://addons.wago.io/account/apikeys
+          # 2. Add them as repository secrets on GitHub:
+          #      Settings > Secrets and variables > Actions > New repository secret
+          #      Name CF_API_KEY      (CurseForge token; it already exists for addon.yml)
+          #      Name WAGO_API_TOKEN  (Wago token)
+          # 3. Uncomment the lines below and add the project IDs to `args` above:
+          #      -p 1825555            (the Cutpurse Ledger CurseForge project)
+          #      -a <wago project id>  (from the Wago project page)
+          #    or put them in LootLedger.toc as "## X-Curse-Project-ID: 1825555"
+          #    and "## X-Wago-ID: <id>".
+          # 4. Turn off addon.yml (it already uploads to CurseForge when the .toc
+          #    version changes), or every version would be uploaded twice.
+          # 5. The prices addon is a required dependency on CurseForge. Add it to
+          #    .pkgmeta (see the commented "required-dependencies" there).
+          #
+          # CF_API_KEY: ${{ secrets.CF_API_KEY }}
+          # WAGO_API_TOKEN: ${{ secrets.WAGO_API_TOKEN }}
+          # ----------------------------------------------------------------------
+
+      # A new release becomes "latest" on GitHub. scripts/update.ps1 installs the
+      # latest release and needs the prices folder, which only the hourly
+      # releases have. Hand "latest" back to the newest hourly release.
+      - name: Keep the hourly release as latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          hourly=$(gh release list -R "${{ github.repository }}" --limit 100 --json tagName,publishedAt \
+            --jq '[.[] | select(.tagName | test("^v[0-9.]+-[0-9]{12}$"))] | sort_by(.publishedAt) | last | .tagName // empty')
+          if [ -n "$hourly" ]; then
+            gh release edit "$hourly" -R "${{ github.repository }}" --latest
+            echo "Latest stays $hourly"
+          else
+            echo "No hourly release found; the new version release stays latest."
+          fi
