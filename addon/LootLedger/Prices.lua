@@ -63,33 +63,52 @@ function P.Fill(itemID, houseID)
   return { p24 = p24 / 1000, n = n }
 end
 
-P.TREND_LISTS = { "hot", "climbing", "drying", "cooling" }
+-- Supply & demand lists (poller/trending.mjs), in the order the Market tab shows
+-- them; color is a Theme color name. Feeds from before 3.16 have other keys (hot,
+-- climbing, ...): their lists simply read as empty.
+P.TREND_LISTS = {
+  { key = "tightening", label = "Tightening", color = "green", advice = "Price likely to rise: hold, or price higher",
+    desc = "Bought much faster than usual, or fewer listed while the price rises and buyers stay: the price is likely to rise. Hold, or price higher." },
+  { key = "busy", label = "Busy", color = "blue", advice = "Lots of trade: sell at the going price",
+    desc = "Bought much faster than usual, and more listed too: lots of trade. Sell at the going price." },
+  { key = "flooding", label = "Flooding", color = "red", advice = "Price likely to drop: sell early, or skip",
+    desc = "Bought much slower than usual, or more listed while the price falls: the price is likely to drop. Sell early, or skip." },
+}
+
+-- How long what's listed lasts at the rate it was bought in the last 24 hours, and
+-- how long it usually does (usual listed / normal bought), in days; nil where unknown.
+-- e = { listed, bought24, normalListed, normalBought }
+function P.DaysOfSupply(e)
+  local function days(listed, perDay) return listed and perDay and perDay > 0 and listed / perDay or nil end
+  return days(e.listed, e.bought24), days(e.normalListed, e.normalBought)
+end
 
 local trendCache
--- { ready, hoursOfData, baselineDays, lists = { hot = { entry... }, ... }, byItem = { [id] = { list, entry } } }
--- entry = { id, sold24, auctions24, normal, priceChange, supplyChange, hoursActive, conf }
+-- { ready, baselineDays, readyAt, lists = { tightening = { entry... }, ... }, byItem = { [id] = { list (key), def, entry } } }
+-- entry = { id, listed, normalListed, bought24, normalBought, priceChange, conf }
+-- (nil where the feed doesn't know; conf 0 = from listings and prices only, 1 early, 2 moderate, 3 strong)
 function P.Trending()
   local h = CurrentHouse()
   local t = h and h.trending
-  if not t then return nil end
+  if type(t) ~= "table" then return nil end
   if trendCache and trendCache.src == t then return trendCache end
-  local out = { src = t, ready = t.ready, hoursOfData = t.hoursOfData or 0, baselineDays = t.baselineDays or 0, readyAt = t.readyAt, lists = {}, byItem = {} }
-  for _, key in ipairs(P.TREND_LISTS) do
+  local out = { src = t, ready = t.ready, baselineDays = t.baselineDays or 0, readyAt = t.readyAt, lists = {}, byItem = {} }
+  for _, l in ipairs(P.TREND_LISTS) do
     local list = {}
-    for _, s in ipairs(t[key] or {}) do
+    for _, s in ipairs(type(t[l.key]) == "table" and t[l.key] or {}) do
       local f = {}
-      for v in (s .. ","):gmatch("([^,]*),") do f[#f + 1] = v end
-      local pm = function(v) return v ~= "" and tonumber(v) / 1000 or nil end
+      if type(s) == "string" then for v in (s .. ","):gmatch("([^,]*),") do f[#f + 1] = tonumber(v) or false end end
+      local function n(i) return f[i] or nil end
       local e = {
-        id = tonumber(f[1]), sold24 = tonumber(f[2]), auctions24 = tonumber(f[3]), normal = tonumber(f[4]),
-        priceChange = pm(f[5] or ""), supplyChange = pm(f[6] or ""), hoursActive = tonumber(f[7]), conf = tonumber(f[8]) or 0,
+        id = n(1), listed = n(2), normalListed = n(3), bought24 = n(4), normalBought = n(5),
+        priceChange = n(6) and n(6) / 1000, conf = n(7) or 0,
       }
-      if e.id then
+      if e.id and e.listed then
         list[#list + 1] = e
-        out.byItem[e.id] = out.byItem[e.id] or { list = key, entry = e }
+        out.byItem[e.id] = out.byItem[e.id] or { list = l.key, def = l, entry = e }
       end
     end
-    out.lists[key] = list
+    out.lists[l.key] = list
   end
   trendCache = out
   return out

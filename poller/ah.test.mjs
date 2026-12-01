@@ -239,15 +239,14 @@ test("A11: hourly archive: only the chosen houses and items that trade 3+ a day"
   assert.match(r.out, /house 113: hourly archive \+1 items/);
 });
 
-test("A12: the first run with new sales rules drops the old counts and says so", async () => {
+test("A12: purchases counted under older sales rules are kept, never wiped", async () => {
   const today = new Date().toISOString().slice(0, 10);
   const old = { sales: { [today]: { 2589: [5000, 20, 2500] } }, salesHours: { [today]: 24 }, days: {}, months: {} };
   const r = await runFeed({ houses: HOUSES.slice(0, 1), data: { 113: { auctions: [listing(1, 2589, 20, 50)] } } }, { "113.json.gz": old });
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /house 113: sales counted under older rules dropped/);
+  assert.doesNotMatch(r.out, /dropped/);
   const h = await r.read("113.json.gz");
-  assert.equal(h.salesRules, 2);
-  assert.equal(h.sales[today], undefined);
+  assert.deepEqual(h.sales[today][2589], [5000, 20, 2500]);
 });
 
 test("F5: fill chances: a fill table only for commodities on archived houses with enough archive, other lines unchanged", async (t) => {
@@ -281,6 +280,35 @@ test("F5: fill chances: a fill table only for commodities on archived houses wit
   assert.equal(bad.code, 0, bad.out);
   assert.doesNotMatch(await bad.lua(), /fill = /);
   assert.match(bad.out, /house 113: fill chances skipped/);
+});
+
+test("A15: the trending block: the three new lists of whole-number entries; a 1-day normal isn't shipped to the sell advice", async () => {
+  // Linen at 50s, 300 listed now and for the last 23 hours, usually 1200; 40s in the oldest 3 hours.
+  // 100 were bought in the last hour. One complete day of purchases (2400 a day), two days ago.
+  const now = Date.now(), H = 3600e3, key = (t) => new Date(t).toISOString().slice(0, 10);
+  const hours = [];
+  for (let k = 23; k >= 1; k--) hours.push({ t: now - k * H, s: {}, q: { 2589: [300, k >= 21 ? 4000 : 5000] }, diff: false });
+  const history = (salesDays) => ({
+    days: { [key(now - 24 * H)]: { 2589: [5000 * 24, 24, 5000, 1200 * 24] } }, months: {}, hours, salesRules: 2,
+    sales: Object.fromEntries(salesDays.map((d) => [key(now - d * 24 * H), { 2589: [2400, 100, 2400 * 5000] }])),
+    salesHours: Object.fromEntries(salesDays.map((d) => [key(now - d * 24 * H), 24])),
+  });
+  const lm = new Date(now).toUTCString();
+  const spec = { houses: HOUSES.slice(0, 1), data: { 113: { auctions: [listing(1, 2589, 300, 5000)], lm, clm: lm } } };
+  const snap = { t: now - H, l: [[1, 2589, 400, 5000, 2, 0]] };
+  const r = await runFeed(spec, { "113.json.gz": history([2]), "113.snap.json.gz": snap });
+  assert.equal(r.code, 0, r.out);
+  const lua = await r.lua();
+  const block = lua.match(/\n    trending = \{ ready = true, hoursOfData = [\d.]+, baselineDays = 1,\n      ([^]*?) \} \},/)?.[1];
+  assert.ok(block, lua.slice(lua.indexOf("trending = ") - 300, lua.indexOf("trending = ") + 300));
+  const lists = Object.fromEntries([...block.matchAll(/(\w+) = \{ ([^}]*) \}/g)].map((m) => [m[1], m[2] ? m[2].split(", ").map((e) => JSON.parse(e)) : []]));
+  assert.deepEqual(Object.keys(lists), ["tightening", "busy", "flooding"]);
+  for (const e of Object.values(lists).flat()) assert.match(e, /^\d+,\d*,\d*,\d*,\d*,-?\d*,\d$/);
+  assert.deepEqual(lists.tightening, ["2589,300,1200,,2400,250,0"]); // under 12 hours of purchases: bought24 unknown
+  assert.match(lua, /\[2589\]="2400,-1,1",/, "1 complete day: normal -1 for the sell advice");
+  // With 2 complete days the normal ships.
+  const two = await runFeed(spec, { "113.json.gz": history([2, 3]), "113.snap.json.gz": snap });
+  assert.match(await two.lua(), /\[2589\]="2400,2400,1",/);
 });
 
 test("A13: queue depth ships as a new table for items with history; existing line formats are unchanged", async () => {

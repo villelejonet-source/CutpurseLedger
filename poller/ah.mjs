@@ -20,7 +20,7 @@ import { gzipSync } from "node:zlib";
 import { join } from "node:path";
 import { dayKey } from "./analysis.mjs";
 import { carryOverHistory, readGzJson, fetchRetry, diffPlausible, snapshotTime, luaEscape, toId, toPositive, isHouseBlock } from "./feed.mjs";
-import { TIME_LEFT, toSnapshot, diffSnapshots, recordHour, resetSales } from "./sales.mjs";
+import { TIME_LEFT, toSnapshot, diffSnapshots, recordHour } from "./sales.mjs";
 import { trendingLists, encodeEntry } from "./trending.mjs";
 import { recordIndex, marketIndex, backfillIndex, hourProfile, encodeWeekHours } from "./weekhours.mjs";
 import { archiveHour, pruneArchive, depth, readArchive } from "./archive.mjs";
@@ -248,7 +248,6 @@ for (const house of houses) {
   }
   housesRead++;
   const history = await loadHistory(house.id);
-  if (resetSales(history)) console.log(`house ${house.id}: sales counted under older rules dropped; they rebuild from now`);
   // What was bought since the previous snapshot (only if Blizzard has new data).
   const prevSnap = await loadSnapshot(house.id);
   const fresh = !prevSnap || data.snapshot.t > prevSnap.t;
@@ -301,9 +300,12 @@ for (const house of houses) {
   const trend = trendingLists(history, data.items, data.snapshot.t);
   const listLua = Object.entries(trend.lists)
     .map(([k, list]) => `${k} = { ${list.map((e) => `"${encodeEntry(e)}"`).join(", ")} }`).join(",\n      ");
+  // A normal from one day is no normal for the game's sell advice ("demand dropped"):
+  // -1 (unknown) until there are 2. Trending uses it only behind its higher early bar.
   const salesLines = [];
   for (const s of trend.stats.values()) {
-    if (s.sold24 > 0 || (s.normal ?? 0) > 0) salesLines.push(`[${s.id}]="${int(s.sold24)},${int(s.normal ?? -1)},${int(s.auctions24)}",`);
+    const normal = trend.baselineDays >= 2 ? s.normal ?? -1 : -1;
+    if (s.sold24 > 0 || normal > 0) salesLines.push(`[${s.id}]="${int(s.sold24)},${int(normal)},${int(s.auctions24)}",`);
   }
   const soldUnits = sold ? [...sold.values()].reduce((a, e) => a + e.units, 0) : 0;
 

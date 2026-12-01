@@ -304,29 +304,35 @@ function TimeOfWeekRows(rows)
   end
 end
 
--- Supply, purchases, trending and quests: shown even for items without price history.
+-- Supply & demand, quests and region sales: shown even for items without price history.
+-- The numbers of the item's entry on a Tightening / Busy / Flooding list where it has
+-- them (the feed's own), else what the feed has for every item: listed now, the usual
+-- quantity listed (history) and purchases.
 function SupplyRows(rows, id, p, h)
-  rows[#rows + 1] = { kind = "section", text = "Supply" }
-  if p.auctions then
-    local note = h and h.usualQty and h.usualQty > 0 and ("usually ~" .. math.floor(h.usualQty + 0.5)) or nil
-    if note and p.auctions > h.usualQty * 1.5 then note = note .. ", flooded" elseif note and p.auctions < h.usualQty * 0.6 then note = note .. ", scarce" end
-    rows[#rows + 1] = { kind = "row", label = "Listed now", note = note, value = tostring(p.auctions) }
+  rows[#rows + 1] = { kind = "section", text = "Supply & demand" }
+  local t = P.Trending()
+  local tr = t and t.ready and t.byItem[id]
+  local sales = P.Sales(id)
+  local x = tr and tr.entry or {}
+  local e = { listed = x.listed or p.auctions, normalListed = x.normalListed or (h and h.usualQty),
+    bought24 = x.bought24 or (sales and sales.sold24), normalBought = x.normalBought or (sales and sales.normal) }
+  local Vs = ns.Views.VsNormal
+  if e.listed then
+    rows[#rows + 1] = { kind = "row", label = "Listed now", value = tostring(e.listed),
+      note = (e.normalListed or 0) > 0 and ("usually ~" .. math.floor(e.normalListed + 0.5) .. Vs(e.listed, e.normalListed)) or nil }
   end
   if p.min then rows[#rows + 1] = { kind = "row", label = "Lowest listing", value = ns.Money(p.min) } end
-  local sales = P.Sales(id)
-  if sales then
-    local note = sales.normal and ("normal ~" .. sales.normal .. "/day") or "normal not known yet"
-    note = note .. ", " .. sales.auctions24 .. " separate auctions"
-    local hot = sales.normal and sales.normal > 0 and sales.sold24 >= 1.8 * sales.normal
-    rows[#rows + 1] = { kind = "row", label = "Bought on your AH, last 24h", note = note,
-      value = hot and T.Color(tostring(sales.sold24), C.green) or tostring(sales.sold24) }
+  if e.bought24 then
+    local note = e.normalBought and ("normal ~" .. math.floor(e.normalBought + 0.5) .. "/day" .. Vs(e.bought24, e.normalBought)) or "normal not known yet"
+    if sales then note = note .. ", " .. sales.auctions24 .. " separate auctions" end
+    rows[#rows + 1] = { kind = "row", label = "Bought on your AH, last 24h", note = note, value = tostring(e.bought24) }
   end
-  local trend = P.Trending()
-  local tr = trend and trend.byItem[id]
+  local days = ns.Views.DaysText(e)
+  if days then rows[#rows + 1] = { kind = "row", label = "Days of supply", note = "listed now / bought in the last 24h", value = days } end
   if tr then
-    local names = { hot = "Selling fast", climbing = "Price climbing", drying = "Drying up", cooling = "Cooling off" }
-    rows[#rows + 1] = { kind = "row", badge = { text = "Trending", color = C.green }, label = names[tr.list] or tr.list,
-      note = "see the Trending tab" }
+    local l = tr.def
+    local how = x.conf == 0 and "from listings and prices, " or x.conf == 1 and "early signal, " or ""
+    rows[#rows + 1] = { kind = "row", badge = { text = l.label, color = C[l.color] }, label = l.advice, note = how .. "see the " .. l.label .. " list" }
   end
   local quests = ns.Quests.For(id)
   if quests then
@@ -344,7 +350,7 @@ end
 
 -- Market tab: "Item" (one item's history) plus the trending lists.
 local subtabs = { { key = "item", label = "Item" } }
-for _, l in ipairs(ns.Views.trendingLists) do subtabs[#subtabs + 1] = { key = l.key, label = l.label } end
+for _, l in ipairs(P.TREND_LISTS) do subtabs[#subtabs + 1] = { key = l.key, label = l.label } end
 ns.RegisterTab({
   key = "market", label = "Market", order = 4, subtabs = subtabs,
   choices = function(sub)
