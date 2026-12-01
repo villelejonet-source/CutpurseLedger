@@ -11,14 +11,12 @@ const ID = 2318;
 const NORMAL = 1000; // recent normal price (the history's baseline), copper
 
 // One house in the feed with Light Leather at `market` now, 300 listed, `trend` (per mille
-// a day), daily prices `daily` (oldest first), and optionally sales / a cooling list, the
+// a day), daily prices `daily` (oldest first), and optionally sales / a supply & demand `list`, the
 // 3-hour median `steady`, the feed's `age` (seconds), `owned` units and saved `holds`
 // (Lua table fields).
-function feed({ market, daily = [1000, 1000, 1000, 1000, 1000], sales, cooling = false, trend = 0, steady, age = 0, owned = 0, holds = "" }) {
+function feed({ market, daily = [1000, 1000, 1000, 1000, 1000], sales, list, trend = 0, steady, age = 0, owned = 0, holds = "" }) {
   const hist = `d=${daily.map((v) => v.toString(36)).join(",")};t=${trend},${NORMAL.toString(36)},,`;
-  const trending = cooling
-    ? `trending = { ready = true, hoursOfData = 24, baselineDays = 5, cooling = { "${ID},20,10,100,,,6,1" } },`
-    : "";
+  const trending = list ? `trending = { ready = true, hoursOfData = 24, baselineDays = 5, ${list} },` : "";
   return `
     LootLedgerPrices = { updated = NOW, spd = {}, houses = {
       [113] = { name = "Horde", faction = "Horde", updated = NOW - ${age}, listings = 900, dayLabels = {},
@@ -45,10 +43,22 @@ test("price down and sales down: sell, demand dropped (not 'wait')", () => {
   assert.match(d.reason, /demand dropped \(10 sold in 24h, normally 100\)/);
 });
 
-test("price down and on the Cooling off list: sell", () => {
-  const d = decide({ market: 600, cooling: true });
+test("price down and Flooding with fewer bought than a steady day: sell, demand dropped", () => {
+  const d = decide({ market: 600, list: `flooding = { "${ID},300,300,20,100,,2" }` }); // 20 bought, normally 100
   assert.equal(d.action, "SELL");
   assert.match(d.reason, /demand dropped/);
+});
+
+test("Flooding from more listed while buyers stay is not 'demand dropped'", () => {
+  const d = decide({ market: 600, list: `flooding = { "${ID},900,300,95,100,-150,2" }` });
+  assert.doesNotMatch(d.reason, /demand dropped/);
+});
+
+test("Tightening or Busy: in demand right now", () => {
+  for (const key of ["tightening", "busy"]) {
+    assert.match(decide({ market: 1000, list: `${key} = { "${ID},300,300,300,100,,2" }` }).reason, /in demand right now/);
+  }
+  assert.doesNotMatch(decide({ market: 1000, list: `flooding = { "${ID},900,300,95,100,-150,2" }` }).reason, /in demand/);
 });
 
 test("a small dip (15% below) with demand steady: list, it rarely comes back", () => {

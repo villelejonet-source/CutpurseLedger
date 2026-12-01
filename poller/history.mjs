@@ -35,6 +35,7 @@ export function cleanHistory(h) {
   // Fields older history files don't have yet stay missing (the feed fills them in).
   if (h.sales !== undefined) h.sales = byKey(h.sales, isDay, items);
   if (h.salesHours !== undefined) h.salesHours = keep(h.salesHours, (k, v) => isDay(k) && Number.isFinite(v));
+  if (h.salesRulesByDay !== undefined) h.salesRulesByDay = keep(h.salesRulesByDay, (k, v) => isDay(k) && Number.isFinite(v));
   if (h.hours !== undefined) {
     h.hours = (Array.isArray(h.hours) ? h.hours : [])
       .filter((x) => isObject(x) && Number.isFinite(x.t) && (x.h === undefined || Number.isFinite(x.h)))

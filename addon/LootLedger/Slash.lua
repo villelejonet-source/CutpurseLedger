@@ -20,7 +20,7 @@ SlashCmdList.LOOTLEDGER = function(msg)
   elseif msg == "inventory" or msg == "inv" or msg == "sell" then
     ns.OpenTab("sell", msg == "sell" and "SELL" or "ALL")
   elseif msg == "trending" then
-    ns.OpenTab("market", "hot")
+    ns.OpenTab("market", ns.Prices.TREND_LISTS[1])
   elseif G.BY_KEY[msg] or msg == "gathering" then
     ns.OpenTab("earnings", G.BY_KEY[msg] and msg or "summary")
   elseif msg:match("^market") then

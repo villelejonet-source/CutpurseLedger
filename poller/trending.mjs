@@ -1,42 +1,57 @@
-// "Trending right now": which items are selling unusually fast, getting pricier,
-// drying up or cooling off on one auction house, with guardrails so that odd
-// cases don't make the lists (grey junk, one person sweeping a page, sellers
-// reposting, tiny markets, one weird hour).
+// Supply & demand on one auction house: which items are tightening (price likely
+// to rise), busy (lots of trade) or flooding (price likely to drop) right now.
+//
+// Supply = units listed now, against the item's usual amount listed (the same
+// "usual quantity" the hist t= field ships). Demand = units bought in the last 24
+// hours (poller/sales.mjs), against a normal day. Each is up, steady or down:
+//   demand up:   supply up -> busy (lots of trade), else -> tightening (price likely to rise)
+//   demand down: supply down -> quiet (not listed), else -> flooding (price likely to drop)
+//   no clear demand move, or none to judge (no complete day of purchase data yet,
+//   too few hours of it, an item rarely bought): supply down with the price rising
+//   -> tightening, supply up with the price falling -> flooding.
+// So busy needs demand, and before any purchase data the lists come from listings
+// and prices alone. Guardrails keep odd cases out (one buyer sweeping a page, tiny
+// markets, small money, one weird hour; the game hides grey junk).
 //
 // Input: history.hours (last ~30 hourly records), history.sales (daily totals),
-// history.salesHours (hours of data per day), and the current items { id: { market, qty } }.
+// history.salesHours / salesRulesByDay (hours of data and sales rules per day),
+// history.days (listings per day) and the current items { id: { market, qty } }.
 
-import { baseline } from "./analysis.mjs";
-import { int } from "./history.mjs";
+import { baseline, dayKey } from "./analysis.mjs";
+import { allDays, int } from "./history.mjs";
 import { toId } from "./feed.mjs";
+import { salesRulesOf, SALES_RULES } from "./sales.mjs";
 
 const HOUR = 3600e3;
 const GOLD = 10000; // copper
 
 export const TREND = {
-  minHoursOfData: 12,        // need at least 12 hours covered by comparisons in the last 24 hours
-  minBaselineDays: 2,        // ...and 2 complete earlier days to know what "normal" is
-  completeDayHours: 18,      // a day counts as complete with 18+ hours of data
+  minHoursOfData: 12,        // purchases count with 12+ hours covered in the last 24 hours
+  completeDayHours: 18,      // a day of purchases counts as complete with 18+ hours of data
   baselineDays: 7,           // "normal" = recent-weighted average of the last 7 complete days
+  strongDays: 5,             // 5+ complete days: full confidence
 
-  minGold24: 20 * GOLD,      // at least 20g changed hands in the last 24 hours
-  minNormalUnits: 5,         // the item normally sells 5+ a day
-  minAuctions24: 8,          // bought across 8+ separate auctions (not one buyer, one page)
-  minHoursActive: 4,         // bought in 4+ different hours of the day
-  maxHourShare: 0.6,         // no single hour may hold 60%+ of the day's purchases (bulk buyout)
-  persistHours: 2,           // still selling above normal in 2 of the last 3 hours
+  // Up / down against the item's normal, as a ratio both ways (2 = twice or half).
+  // One item's purchases swing a lot from day to day (on house 114, 45% of items bought
+  // 20+ a day moved 50%+ either way from one day to the next), so demand needs a big move.
+  demandRatio: 2,            // bought 2x normal or more = up, half or less = down
+  earlyDemandRatio: 3,       // with only 1 complete day of purchases: 3x / a third
+  supplyRatio: 1.5,          // listed 1.5x usual or more = up, two thirds or less = down
+  priceMove: 0.05,           // a supply move without a demand move counts with the price 5%+ the same way
 
-  hotRatio: 1.8,             // selling fast: 1.8x the normal daily amount
-  climbPct: 0.15,            // price climbing: +15% in 24 hours...
-  minListed: 20,             // ...with 20+ units listed (no 2-item price spikes)
-  dryRatio: 0.6,             // drying up: listings down to 60% or less of 24h ago, with demand
-  coolRatio: 0.5,            // cooling off: selling at half the normal rate or less...
-  coolMinNormalGold: 40 * GOLD, // ...of an item that normally moves 40g+ a day
+  minNormalAuctions: 8,      // demand is judged only for items normally bought in 8+ separate
+                             // auctions a day (a "normal" from one or two big buys is no normal)
+  minGold24: 20 * GOLD,      // demand up: 20g+ changed hands in the last 24 hours...
+  minAuctions24: 8,          // ...across 8+ separate auctions (not one buyer, one page)
+  minHoursActive: 4,         // ...in 4+ different hours of the day
+  maxHourShare: 0.6,         // ...no single hour holding 60%+ of it (bulk buyout)
+  persistHours: 2,           // ...and still going in 2 of the last 3 hours
+  minNormalGold: 40 * GOLD,  // demand down: only items that normally move 40g+ a day
+  minListed: 20,             // supply is judged with 20+ units usually listed or listed now
+  minStake: 20 * GOLD,       // the move (units off normal, times the price) is worth 20g+
 
   topN: 50,                  // entries per list
 };
-
-function dayKey(t) { return new Date(t).toISOString().slice(0, 10); }
 
 // Per-item numbers the lists are built from.
 export function itemStats(history, items, now, S = TREND) {
@@ -46,12 +61,15 @@ export function itemStats(history, items, now, S = TREND) {
   const coverage = Math.round(diffHours.reduce((a, h) => a + (h.h ?? 1), 0) * 100) / 100;
   const oldest = hours[0];
 
-  // Complete days before the 24h window, newest last
+  // Complete days of purchases before the 24h window, counted under today's sales
+  // rules (days counted under older rules are kept, just not mixed in), newest last.
   const windowStart = dayKey(now - 24 * HOUR);
   const days = Object.keys(history.sales ?? {})
-    .filter((d) => d < windowStart && (history.salesHours?.[d] ?? 0) >= S.completeDayHours)
+    .filter((d) => d < windowStart && (history.salesHours?.[d] ?? 0) >= S.completeDayHours && salesRulesOf(history, d) === SALES_RULES)
     .sort()
     .slice(-S.baselineDays);
+  // Days of listings before today, for the usual amount listed.
+  const listDays = history.days ? allDays(history, now).filter((d) => d < dayKey(now)) : [];
 
   const ids = new Set(Object.keys(items));
   // Only whole-number IDs: they go into Prices.lua as table keys.
@@ -69,12 +87,17 @@ export function itemStats(history, items, now, S = TREND) {
     }
     // Scale to a full day by the hours the diffs cover
     const scale = coverage > 0 ? 24 / coverage : 0;
-    // Each baseline day scaled to 24 hours by the hours its diffs cover, like sold24
-    const normalSeries = days.map((d) => ((history.sales[d]?.[id]?.[0] ?? 0) * 24) / history.salesHours[d]);
-    const normal = days.length >= S.minBaselineDays ? baseline(normalSeries, 3) : null;
+    // Units (k 0) or separate auctions (k 1) bought on a normal day: each baseline day
+    // scaled to 24 hours by the hours its diffs cover, like sold24.
+    const perDay = (k) => (days.length ? baseline(days.map((d) => ((history.sales[d]?.[id]?.[k] ?? 0) * 24) / history.salesHours[d]), 3) : null);
+    const normal = perDay(0), normalAuctions = perDay(1);
+    // Usual units listed: each earlier day's average per hour listed, as hist's t= has it.
+    const normalListed = baseline(listDays.map((d) => {
+      const e = history.days[d]?.[id];
+      return e?.[1] > 0 && e[3] != null ? e[3] / e[1] : null;
+    }));
 
     const it = items[id];
-    const market = it?.market ?? null;
     const old = oldest?.q?.[id];
     const recent = diffHours.slice(-3).filter((h) => (h.s[id]?.[0] ?? 0) >= Math.max(1, ((normal ?? 0) / 24) * 1.5)).length;
     stats.set(id, {
@@ -86,79 +109,73 @@ export function itemStats(history, items, now, S = TREND) {
       maxHourShare: units > 0 ? maxHour / units : 0,
       recentActive: recent,
       normal,
-      baselineDays: days.length,
-      market,
+      normalAuctions,
+      market: it?.market ?? null,
       marketThen: old ? old[1] : null,
       qty: it?.qty ?? 0,
-      qtyThen: old ? old[0] : null,
+      recentQty: hours.slice(-3).map((h) => h.q?.[id]?.[0] ?? 0), // units listed in the last 3 hours
+      normalListed,
     });
   }
-  return { stats, coverage, baselineDays: days.length };
+  return { stats, coverage, baselineDays: days.length, listingDays: listDays.length };
 }
 
-function confidence(s, S) {
-  const strongData = s.baselineDays >= 5;
-  const wellAbove = s.auctions24 >= 2 * S.minAuctions24 && s.hoursActive >= 2 * S.minHoursActive;
-  if (strongData && wellAbove) return 2;
-  if (s.baselineDays >= 3) return 1;
-  return 0;
-}
+// -1 down, 0 steady, 1 up: x against normal, r times either way.
+const dir = (x, normal, r) => (x >= r * normal ? 1 : x <= normal / r ? -1 : 0);
 
-// The four lists. Each entry: the item's stats plus `score` and `conf` (0 early, 1 moderate, 2 strong).
+// The three lists. Each entry: the item's stats plus `score` (gold at stake: units
+// off normal, listed and bought, times the price), `priceChange`, `conf` (0 listings
+// and prices only, 1 early, 2 moderate, 3 strong) and `bought24` (null if unknown).
 export function trendingLists(history, items, now, S = TREND) {
-  const { stats, coverage, baselineDays } = itemStats(history, items, now, S);
-  const lists = { hot: [], climbing: [], drying: [], cooling: [] };
-  if (coverage < S.minHoursOfData || baselineDays < S.minBaselineDays) {
-    return { lists, stats, coverage, baselineDays, ready: false, readyAt: readyAt(history, now, S) };
+  const { stats, coverage, baselineDays, listingDays } = itemStats(history, items, now, S);
+  const lists = { tightening: [], busy: [], flooding: [] };
+  // Nothing at all to compare with yet (a brand-new house): from midnight UTC on, yesterday is.
+  if (!listingDays) {
+    return { lists, stats, coverage, baselineDays, ready: false, readyAt: Date.parse(dayKey(now) + "T00:00:00Z") + 24 * HOUR };
   }
+  const hoursOk = coverage >= S.minHoursOfData;
+  const demandRatio = baselineDays === 1 ? S.earlyDemandRatio : S.demandRatio;
 
   for (const s of stats.values()) {
-    if (s.normal == null || s.normal < S.minNormalUnits || !s.market) continue;
-    const spreadOk = s.auctions24 >= S.minAuctions24 && s.hoursActive >= S.minHoursActive && s.maxHourShare < S.maxHourShare;
-    const conf = confidence(s, S);
+    if (!s.market) continue;
     const priceChange = s.marketThen ? s.market / s.marketThen - 1 : null;
-    const supplyChange = s.qtyThen ? s.qty / s.qtyThen - 1 : null;
-    const e = { ...s, priceChange, supplyChange, conf };
 
-    // Selling fast: well above normal, real money, many separate buys, spread out, still going.
-    if (s.sold24 >= S.hotRatio * s.normal && s.gold24 >= S.minGold24 && spreadOk && s.recentActive >= S.persistHours) {
-      lists.hot.push({ ...e, score: (s.sold24 - s.normal) * s.market });
+    // Supply: off its usual amount now and in 2 of the last 3 hours (not one weird hour).
+    let supply = 0;
+    if (s.normalListed > 0 && Math.max(s.qty, s.normalListed) >= S.minListed) {
+      supply = dir(s.qty, s.normalListed, S.supplyRatio);
+      if (s.recentQty.filter((q) => dir(q, s.normalListed, S.supplyRatio) === supply).length < 2) supply = 0;
     }
-    // Price climbing: a real rise with real volume behind it.
-    if (priceChange != null && priceChange >= S.climbPct && s.qty >= S.minListed && s.gold24 >= S.minGold24 && spreadOk) {
-      lists.climbing.push({ ...e, score: priceChange * s.gold24 });
-    }
-    // Drying up: listings shrinking while people keep buying.
-    if (supplyChange != null && s.qty <= S.dryRatio * s.qtyThen && s.sold24 >= s.normal && s.gold24 >= S.minGold24 && spreadOk) {
-      lists.drying.push({ ...e, score: -supplyChange * s.gold24 });
-    }
-    // Cooling off: an item with a real market that suddenly sells much less.
-    if (s.sold24 <= S.coolRatio * s.normal && s.normal * s.market >= S.coolMinNormalGold) {
-      lists.cooling.push({ ...e, score: (s.normal - s.sold24) * s.market });
-    }
+    // Demand: judged with enough hours of data, for items normally bought in many
+    // separate auctions. Up only with real money, many separate buys spread over the
+    // day and still going; down only for an item with a real market. Else: no clear move.
+    const judged = hoursOk && s.normalAuctions >= S.minNormalAuctions;
+    let demand = judged ? dir(s.sold24, s.normal, demandRatio) : 0;
+    const spreadOk = s.auctions24 >= S.minAuctions24 && s.hoursActive >= S.minHoursActive && s.maxHourShare < S.maxHourShare;
+    if (demand === 1 && !(s.gold24 >= S.minGold24 && spreadOk && s.recentActive >= S.persistHours)) demand = 0;
+    if (demand === -1 && s.normal * s.market < S.minNormalGold) demand = 0;
+
+    let state = null;
+    if (demand === 1) state = supply === 1 ? "busy" : "tightening";
+    else if (demand === -1) state = supply === -1 ? null : "flooding"; // both down: quiet
+    // No clear demand move (or none to judge): a supply move counts when the price agrees.
+    else if (supply === -1 && priceChange >= S.priceMove) state = "tightening";
+    else if (supply === 1 && priceChange <= -S.priceMove) state = "flooding";
+    if (!state) continue;
+
+    const score = s.market * (Math.abs(s.qty - (s.normalListed ?? s.qty)) + (judged ? Math.abs(s.sold24 - s.normal) : 0));
+    if (score < S.minStake) continue;
+    const conf = !judged ? 0 : baselineDays === 1 ? 1 : baselineDays >= S.strongDays ? 3 : 2;
+    lists[state].push({ ...s, bought24: hoursOk ? s.sold24 : null, score, priceChange, conf });
   }
   for (const k of Object.keys(lists)) lists[k] = lists[k].sort((a, b) => b.score - a.score).slice(0, S.topN);
   return { lists, stats, coverage, baselineDays, ready: true };
 }
 
-// When the lists should first be ready (ms), if hourly data keeps coming: the
-// minBaselineDays-th complete day (18+ hours) counts once it is wholly before the
-// last 24 hours, i.e. from midnight UTC two days after it. Today counts if it can
-// still reach completeDayHours by midnight.
-export function readyAt(history, now, S = TREND) {
-  const hours = history.salesHours ?? {};
-  const today = dayKey(now);
-  const midnight = (key) => Date.parse(key + "T00:00:00Z");
-  const days = Object.keys(hours).filter((d) => d < today && hours[d] >= S.completeDayHours).sort();
-  const todayCan = (hours[today] ?? 0) + (midnight(today) + 24 * HOUR - now) / HOUR;
-  if (todayCan >= S.completeDayHours) days.push(today);
-  for (let t = midnight(today) + 24 * HOUR; days.length < S.minBaselineDays; t += 24 * HOUR) days.push(dayKey(t));
-  return Math.max(now, midnight(days[S.minBaselineDays - 1]) + 48 * HOUR);
-}
-
-// Compact form for the game: "id,sold24,auctions24,normal,pricePermille,supplyPermille,hoursActive,conf"
-// Every field is made a whole number here: the entry is written into Prices.lua.
+// Compact form for the game: "id,listed,normalListed,bought24,normalBought,pricePermille,conf"
+// (empty where not known). Every field is made a whole number here: the entry is
+// written into Prices.lua.
 export function encodeEntry(e) {
   const pm = (x) => (x == null || !Number.isFinite(x) ? "" : String(Math.round(x * 1000)));
-  return [int(e.id), int(e.sold24), int(e.auctions24), int(e.normal ?? 0), pm(e.priceChange), pm(e.supplyChange), int(e.hoursActive), int(e.conf)].join(",");
+  return [int(e.id), int(e.qty), int(e.normalListed), int(e.bought24), int(e.normal), pm(e.priceChange), int(e.conf)].join(",");
 }

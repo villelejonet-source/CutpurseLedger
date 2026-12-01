@@ -63,28 +63,39 @@ function P.Fill(itemID, houseID)
   return { p24 = p24 / 1000, n = n }
 end
 
-P.TREND_LISTS = { "hot", "climbing", "drying", "cooling" }
+-- Supply & demand lists (poller/trending.mjs). Feeds from before 3.16 have other
+-- keys (hot, climbing, ...): their lists simply read as empty.
+P.TREND_LISTS = { "tightening", "busy", "flooding" }
+
+-- Days the units listed would last at the normal rate they are bought (the last
+-- 24 hours' rate where there is no normal yet), or nil if nothing is bought.
+function P.DaysOfSupply(listed, normalPerDay, bought24)
+  local perDay = (normalPerDay or 0) > 0 and normalPerDay or bought24
+  return listed and perDay and perDay > 0 and listed / perDay or nil
+end
 
 local trendCache
--- { ready, hoursOfData, baselineDays, lists = { hot = { entry... }, ... }, byItem = { [id] = { list, entry } } }
--- entry = { id, sold24, auctions24, normal, priceChange, supplyChange, hoursActive, conf }
+-- { ready, hoursOfData, baselineDays, lists = { tightening = { entry... }, ... }, byItem = { [id] = { list, entry } } }
+-- entry = { id, listed, normalListed, bought24, normalBought, priceChange, conf, daysOfSupply }
+-- (nil where the feed doesn't know; conf 0 = from listings and prices only, 1 early, 2 moderate, 3 strong)
 function P.Trending()
   local h = CurrentHouse()
   local t = h and h.trending
-  if not t then return nil end
+  if type(t) ~= "table" then return nil end
   if trendCache and trendCache.src == t then return trendCache end
   local out = { src = t, ready = t.ready, hoursOfData = t.hoursOfData or 0, baselineDays = t.baselineDays or 0, readyAt = t.readyAt, lists = {}, byItem = {} }
   for _, key in ipairs(P.TREND_LISTS) do
     local list = {}
-    for _, s in ipairs(t[key] or {}) do
+    for _, s in ipairs(type(t[key]) == "table" and t[key] or {}) do
       local f = {}
-      for v in (s .. ","):gmatch("([^,]*),") do f[#f + 1] = v end
-      local pm = function(v) return v ~= "" and tonumber(v) / 1000 or nil end
+      if type(s) == "string" then for v in (s .. ","):gmatch("([^,]*),") do f[#f + 1] = tonumber(v) or false end end
+      local function n(i) return f[i] or nil end
       local e = {
-        id = tonumber(f[1]), sold24 = tonumber(f[2]), auctions24 = tonumber(f[3]), normal = tonumber(f[4]),
-        priceChange = pm(f[5] or ""), supplyChange = pm(f[6] or ""), hoursActive = tonumber(f[7]), conf = tonumber(f[8]) or 0,
+        id = n(1), listed = n(2), normalListed = n(3), bought24 = n(4), normalBought = n(5),
+        priceChange = n(6) and n(6) / 1000, conf = n(7) or 0,
       }
-      if e.id then
+      e.daysOfSupply = P.DaysOfSupply(e.listed, e.normalBought, e.bought24)
+      if e.id and e.listed then
         list[#list + 1] = e
         out.byItem[e.id] = out.byItem[e.id] or { list = key, entry = e }
       end

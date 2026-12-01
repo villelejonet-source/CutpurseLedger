@@ -1,7 +1,7 @@
 // node --test poller/trending.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { diffSnapshots, recordHour, TIME_LEFT } from "./sales.mjs";
+import { diffSnapshots, recordHour, TIME_LEFT, SALES_RULES } from "./sales.mjs";
 import { trendingLists, encodeEntry, itemStats } from "./trending.mjs";
 
 const HOUR = 3600e3, DAY = 24 * HOUR;
@@ -41,91 +41,6 @@ test("snapshots too far apart are not compared", () => {
   assert.equal(diffSnapshots(prev, { t: 13 * HOUR, l: [] }).size, 0);
 });
 
-// ---------------------------------------------------------------------------
-// Trending lists, from synthetic history
-// ---------------------------------------------------------------------------
-// items: id -> { normal: units/day, today(hourIndex 0..23) -> [units, auctions], market, qty, marketThen, qtyThen }
-function history(spec) {
-  const h = { hours: [], sales: {}, salesHours: {} };
-  for (let d = 7; d >= 2; d--) {
-    const key = new Date(NOW - d * DAY).toISOString().slice(0, 10);
-    h.sales[key] = {};
-    h.salesHours[key] = 24;
-    for (const [id, s] of Object.entries(spec)) h.sales[key][id] = [s.normal, Math.max(1, Math.round(s.normal / 3)), s.normal * s.market];
-  }
-  for (let i = 0; i < 24; i++) {
-    const t = NOW - (23 - i) * HOUR;
-    const s = {}, q = {};
-    for (const [id, x] of Object.entries(spec)) {
-      const [units, auctions] = x.today(i);
-      if (units > 0) s[id] = [units, auctions, units * x.market];
-      q[id] = i === 0 ? [x.qtyThen ?? x.qty, x.marketThen ?? x.market] : [x.qty, x.market];
-    }
-    h.hours.push({ t, s, q, diff: true });
-  }
-  return h;
-}
-const itemsOf = (spec) => Object.fromEntries(Object.entries(spec).map(([id, x]) => [id, { market: x.market, qty: x.qty }]));
-const ids = (list) => list.map((e) => e.id);
-
-const SPEC = {
-  // A real surge: Runecloth-like, normally 200/day, today 600 spread over the day, many auctions.
-  14047: { normal: 200, market: 500, qty: 3000, today: (i) => [25, 6] },
-  // One buyer sweeping a page: same total, but almost all in one hour and few auctions.
-  9187: { normal: 200, market: 2400, qty: 1800, today: (i) => (i === 20 ? [560, 3] : [2, 1]) },
-  // Grey junk with a tiny market: 2/day normally, 10 today, worth almost nothing.
-  4583: { normal: 2, market: 30, qty: 40, today: (i) => (i < 10 ? [1, 1] : [0, 0]) },
-  // Normal item, nothing special.
-  4304: { normal: 300, market: 700, qty: 5000, today: (i) => [12, 4] },
-  // Price spike from 2 listings left (no volume behind it).
-  8170: { normal: 50, market: 4000, marketThen: 1900, qty: 2, qtyThen: 40, today: (i) => [2, 1] },
-  // A real price climb with volume.
-  4306: { normal: 400, market: 760, marketThen: 600, qty: 2000, today: (i) => [20, 6] },
-  // Cooling off: normally 300/day, today ~70.
-  8171: { normal: 300, market: 2000, qty: 900, today: (i) => (i % 8 === 0 ? [23, 5] : [0, 0]) },
-};
-
-test("a real surge is 'selling fast'; a bulk buyout, grey junk and normal trade are not", () => {
-  const { lists, ready } = trendingLists(history(SPEC), itemsOf(SPEC), NOW);
-  assert.ok(ready);
-  assert.ok(ids(lists.hot).includes(14047), "Runecloth surge should be hot");
-  assert.ok(!ids(lists.hot).includes(9187), "a single-hour sweep is not hot");
-  assert.ok(!ids(lists.hot).includes(4583), "grey junk is not hot");
-  assert.ok(!ids(lists.hot).includes(4304), "normal trade is not hot");
-});
-
-test("price climbing needs volume: 2 listings left don't count, a broad rise does", () => {
-  const { lists } = trendingLists(history(SPEC), itemsOf(SPEC), NOW);
-  assert.ok(!ids(lists.climbing).includes(8170), "spike from 2 listings is ignored");
-  assert.ok(ids(lists.climbing).includes(4306), "real climb is listed");
-});
-
-test("cooling off is found", () => {
-  const { lists } = trendingLists(history(SPEC), itemsOf(SPEC), NOW);
-  assert.ok(ids(lists.cooling).includes(8171));
-  assert.ok(!ids(lists.cooling).includes(14047));
-});
-
-test("drying up: listings shrinking while people keep buying", () => {
-  const spec = { 2318: { normal: 300, market: 900, qty: 400, qtyThen: 1200, today: (i) => [15, 5] } };
-  const { lists } = trendingLists(history(spec), itemsOf(spec), NOW);
-  assert.ok(ids(lists.drying).includes(2318));
-});
-
-test("one weird hour is not enough: the surge must still be going", () => {
-  const spec = { 14047: { normal: 200, market: 500, qty: 3000, today: (i) => (i < 12 ? [50, 10] : [0, 0]) } };
-  const { lists } = trendingLists(history(spec), itemsOf(spec), NOW);
-  assert.ok(!ids(lists.hot).includes(14047), "surge that stopped 12 hours ago is not 'right now'");
-});
-
-test("nothing is listed until there is enough history", () => {
-  const h = history(SPEC);
-  h.sales = {}; h.salesHours = {};
-  const r = trendingLists(h, itemsOf(SPEC), NOW);
-  assert.equal(r.ready, false);
-  assert.equal(r.lists.hot.length, 0);
-});
-
 test("recordHour keeps 30 hours and daily totals", () => {
   const h = {};
   for (let i = 0; i < 40; i++) {
@@ -134,11 +49,6 @@ test("recordHour keeps 30 hours and daily totals", () => {
   assert.equal(h.hours.length, 30);
   const total = Object.values(h.sales).reduce((s, d) => s + (d[5]?.[0] ?? 0), 0);
   assert.equal(total, 80);
-});
-
-test("encodeEntry is compact and complete", () => {
-  const s = encodeEntry({ id: 14047, sold24: 600, auctions24: 144, normal: 200, priceChange: 0.142, supplyChange: -0.3, hoursActive: 24, conf: 2 });
-  assert.equal(s, "14047,600,144,200,142,-300,24,2");
 });
 
 test("commodities: a pricier stack that vanished while a cheaper one stayed was cancelled, not bought", () => {
@@ -201,7 +111,7 @@ test("MEDIUM listings that vanish within the hour count as expired", () => {
 
 // A steady 24/day item: baseline days of 24, then a 12-hour outage, then 12 normal hours.
 function afterOutage({ withSpan }) {
-  const h = { hours: [], sales: {}, salesHours: {} };
+  const h = { hours: [], sales: {}, salesHours: {}, salesRules: 2 };
   for (let d = 7; d >= 2; d--) {
     const key = new Date(NOW - d * DAY).toISOString().slice(0, 10);
     h.sales[key] = { 2589: [24, 12, 24 * 500] };
@@ -246,7 +156,7 @@ test("A5: a LONG listing gone after a gap over 2 hours counts as expired, not bo
 });
 
 test("A6: baseline days with missing hours are scaled to 24 hours, like the last 24 hours are", () => {
-  const h = { hours: [], sales: {}, salesHours: {} };
+  const h = { hours: [], sales: {}, salesHours: {}, salesRules: 2 };
   for (let d = 7; d >= 2; d--) {
     const key = new Date(NOW - d * DAY).toISOString().slice(0, 10);
     h.sales[key] = { 2589: [18, 9, 18 * 500] }; // steady 1/hour, but only 18 hours of data that day
@@ -258,40 +168,160 @@ test("A6: baseline days with missing hours are scaled to 24 hours, like the last
   assert.ok(Math.abs(s.normal - 24) < 1e-9, `normal ${s.normal}`);
 });
 
-test("readyAt: tracking that started this morning is ready at midnight UTC two days after the second full day", async () => {
-  const { readyAt } = await import("./trending.mjs");
-  const now = Date.parse("2026-11-23T20:24:00Z");
-  // today: 12 hours so far, can reach at most ~15.6 by midnight -> doesn't count
-  assert.equal(new Date(readyAt({ salesHours: { "2026-11-23": 12.01 } }, now)).toISOString(), "2026-11-27T00:00:00.000Z");
-  // today can still reach 18 hours -> it counts
-  assert.equal(new Date(readyAt({ salesHours: { "2026-11-23": 17 } }, now)).toISOString(), "2026-11-26T00:00:00.000Z");
-  // two complete days already: ready as soon as they are out of the 24h window
-  assert.equal(new Date(readyAt({ salesHours: { "2026-11-21": 24, "2026-11-22": 20 } }, now)).toISOString(), "2026-11-24T00:00:00.000Z");
+// ---------------------------------------------------------------------------
+// Supply & demand lists, from synthetic history
+// ---------------------------------------------------------------------------
+const dayKeyOf = (t) => new Date(t).toISOString().slice(0, 10);
+// spec: id -> { market, qty (listed now), usual (listed on earlier days, default qty), normal (bought a
+// day on earlier days), today(i) -> [units, auctions] bought in hour i (0 = 23 hours ago),
+// marketThen (24 hours ago), qtyAt(i) (listed in hour i, default qty) }.
+// 7 earlier days of listings; salesDays complete days of purchases before the last 24 hours.
+function history(spec, { salesDays = 6 } = {}) {
+  const h = { hours: [], sales: {}, salesHours: {}, salesRules: 2, days: {} };
+  for (let d = 7; d >= 1; d--) {
+    const key = dayKeyOf(NOW - d * DAY);
+    h.days[key] = {};
+    for (const [id, x] of Object.entries(spec)) h.days[key][id] = [x.market * 24, 24, x.market, (x.usual ?? x.qty) * 24];
+  }
+  for (let d = salesDays + 1; d >= 2; d--) {
+    const key = dayKeyOf(NOW - d * DAY);
+    h.sales[key] = {};
+    h.salesHours[key] = 24;
+    for (const [id, x] of Object.entries(spec)) h.sales[key][id] = [x.normal, Math.max(1, Math.round(x.normal / 3)), x.normal * x.market];
+  }
+  for (let i = 0; i < 24; i++) {
+    const s = {}, q = {};
+    for (const [id, x] of Object.entries(spec)) {
+      const [units, auctions] = x.today(i);
+      if (units > 0) s[id] = [units, auctions, units * x.market];
+      q[id] = [x.qtyAt?.(i) ?? x.qty, i === 0 ? x.marketThen ?? x.market : x.market];
+    }
+    h.hours.push({ t: NOW - (23 - i) * HOUR, s, q, diff: true, h: 1 });
+  }
+  return h;
+}
+const itemsOf = (spec) => Object.fromEntries(Object.entries(spec).map(([id, x]) => [id, { market: x.market, qty: x.qty }]));
+const ids = (list) => list.map((e) => e.id);
+const perHour = (units, auctions) => () => [units, auctions];
+const lists = (spec, opts) => trendingLists(history(spec, opts), itemsOf(spec), NOW);
+
+const SPEC = {
+  // Bought 3x normal all day by many buyers, listed as usual: tightening.
+  14047: { normal: 200, market: 1000, qty: 3000, today: perHour(25, 6) },
+  // The same amount bought by one buyer in one hour: no demand signal.
+  9187: { normal: 200, market: 1000, qty: 3000, today: (i) => (i === 20 ? [560, 3] : [2, 1]) },
+  // A tiny market: 2 bought a day normally, 10 today.
+  4583: { normal: 2, market: 30, qty: 40, today: (i) => (i < 10 ? [1, 1] : [0, 0]) },
+  // Normal trade.
+  4304: { normal: 300, market: 700, qty: 5000, today: perHour(12.5, 4) },
+  // Bought 3x normal with twice the usual listed: busy.
+  2589: { normal: 200, market: 1000, qty: 900, usual: 400, today: perHour(25, 6) },
+  // Bought far below normal, listed as usual: flooding...
+  8171: { normal: 300, market: 2000, qty: 900, today: (i) => (i % 8 === 0 ? [23, 5] : [0, 0]) },
+  // ...and with a third of the usual listed too: quiet, on no list.
+  8172: { normal: 300, market: 2000, qty: 300, usual: 900, today: (i) => (i % 8 === 0 ? [23, 5] : [0, 0]) },
+};
+const SUPPLY = {
+  // Bought as usual, a third of the usual listed, price up 25%: tightening.
+  2318: { normal: 300, market: 1000, marketThen: 800, qty: 400, usual: 1200, today: perHour(12.5, 4) },
+  // The same drop in listings with the price flat: no list.
+  2319: { normal: 300, market: 1000, qty: 400, usual: 1200, today: perHour(12.5, 4) },
+  // 3x the usual listed and the price falling: flooding.
+  2320: { normal: 300, market: 900, marketThen: 1000, qty: 3000, usual: 1000, today: perHour(12.5, 4) },
+  // Listings down in the latest hour only (one weird hour): no list.
+  2321: { normal: 300, market: 1000, marketThen: 800, qty: 400, usual: 1200, qtyAt: (i) => (i === 23 ? 400 : 1200), today: perHour(12.5, 4) },
+  // Only a handful listed, price doubled: too small to judge.
+  8170: { normal: 0, market: 40000, marketThen: 19000, qty: 2, usual: 15, today: () => [0, 0] },
+};
+
+test("demand up: tightening, or busy with more listed too; a bulk buyout, a tiny market and normal trade aren't listed", () => {
+  const { lists: l, ready } = lists(SPEC);
+  assert.ok(ready);
+  assert.deepEqual(ids(l.tightening), [14047]);
+  assert.deepEqual(ids(l.busy), [2589]);
+  for (const id of [9187, 4583, 4304]) assert.ok(![...l.tightening, ...l.busy, ...l.flooding].some((e) => e.id === id), `${id} is on no list`);
 });
 
-test("trendingLists says when it will be ready, and only while it isn't", () => {
+test("demand down: flooding, unless listings are down too (quiet, on no list)", () => {
+  const { lists: l } = lists(SPEC);
+  assert.deepEqual(ids(l.flooding), [8171]);
+});
+
+test("a supply move without a demand move counts only when the price agrees, holds for hours, and the market isn't tiny", () => {
+  const { lists: l } = lists(SUPPLY);
+  assert.deepEqual(ids(l.tightening), [2318]);
+  assert.deepEqual(ids(l.flooding), [2320]);
+  assert.deepEqual(l.busy, []);
+});
+
+test("lists are ranked by gold at stake: units off normal (listed and bought) times the price", () => {
+  const { lists: l } = lists({ ...SPEC, ...SUPPLY });
+  assert.deepEqual(ids(l.tightening), [2318, 14047]); // 800 fewer listed at 10s, against 400 more bought at 10s
+  assert.equal(l.tightening[0].score, 800 * 1000);
+});
+
+test("confidence: early with 1 complete day of purchases (demand needs 3x), moderate with 2-4, strong with 5+", () => {
+  const spec = { 14047: SPEC[14047], 14048: { ...SPEC[14047], today: perHour(500 / 24, 6) } }; // 3x and 2.5x normal
+  const one = lists(spec, { salesDays: 1 });
+  assert.equal(one.baselineDays, 1);
+  assert.deepEqual(ids(one.lists.tightening), [14047], "2.5x isn't enough on 1 day");
+  assert.equal(one.lists.tightening[0].conf, 1);
+  const three = lists(spec, { salesDays: 3 });
+  assert.deepEqual(ids(three.lists.tightening).sort(), [14047, 14048]);
+  assert.ok(three.lists.tightening.every((e) => e.conf === 2));
+  assert.ok(lists(spec, { salesDays: 6 }).lists.tightening.every((e) => e.conf === 3));
+});
+
+test("before a complete day of purchase data: tightening and flooding from listings and prices (conf 0), no busy", () => {
+  const r = lists({ ...SPEC, ...SUPPLY }, { salesDays: 0 });
+  assert.ok(r.ready, "listings are there from the start: never an empty screen");
+  assert.equal(r.baselineDays, 0);
+  assert.deepEqual(ids(r.lists.tightening), [2318]);
+  assert.deepEqual(ids(r.lists.flooding), [2320]);
+  assert.deepEqual(r.lists.busy, []);
+  assert.ok([...r.lists.tightening, ...r.lists.flooding].every((e) => e.conf === 0));
+  // Bought in the last 24 hours is known, a normal day isn't yet.
+  assert.equal(encodeEntry(r.lists.tightening[0]), "2318,400,1200,300,,250,0");
+});
+
+test("days counted under older sales rules are kept but not used for normal", () => {
   const h = history(SPEC);
-  assert.equal(trendingLists(h, itemsOf(SPEC), NOW).readyAt, undefined);
-  h.sales = {}; h.salesHours = {};
-  assert.ok(trendingLists(h, itemsOf(SPEC), NOW).readyAt > NOW);
+  h.salesRulesByDay = Object.fromEntries(Object.keys(h.sales).map((d) => [d, SALES_RULES - 1]));
+  const r = trendingLists(h, itemsOf(SPEC), NOW);
+  assert.equal(r.baselineDays, 0);
+  assert.equal(Object.keys(h.sales).length, 6);
+  h.salesRulesByDay[Object.keys(h.sales).sort().at(-1)] = SALES_RULES;
+  assert.equal(trendingLists(h, itemsOf(SPEC), NOW).baselineDays, 1);
 });
 
-test("sales counted under older rules are dropped once, then kept", async () => {
-  const { resetSales, SALES_RULES } = await import("./sales.mjs");
-  const h = { sales: { "2026-11-27": { 100: [500, 5, 1000] } }, salesHours: { "2026-11-27": 24 }, hours: [{ t: 1, s: { 100: [5, 1, 10] }, q: {}, diff: true, h: 1 }] };
-  assert.equal(resetSales(h), true);
-  assert.deepEqual(h.sales, {});
-  assert.deepEqual(h.hours[0].s, {});
-  assert.equal(h.hours[0].diff, false);
-  assert.equal(h.salesRules, SALES_RULES);
-  h.sales["2026-11-28"] = { 100: [5, 1, 10] };
-  assert.equal(resetSales(h), false);
-  assert.ok(h.sales["2026-11-28"]);
+test("a brand-new house (no earlier day of listings) isn't ready until midnight UTC", () => {
+  const h = history(SPEC);
+  h.days = { [dayKeyOf(NOW)]: h.days[dayKeyOf(NOW - DAY)] };
+  const r = trendingLists(h, itemsOf(SPEC), NOW);
+  assert.equal(r.ready, false);
+  assert.equal(new Date(r.readyAt).toISOString(), "2026-12-01T00:00:00.000Z");
+  assert.deepEqual(r.lists, { tightening: [], busy: [], flooding: [] });
+  assert.equal(trendingLists({ hours: h.hours }, itemsOf(SPEC), NOW).ready, false);
 });
 
-test("security: a trending entry is whole numbers only, whatever its stats hold", () => {
-  const e = { id: 5, sold24: 10, auctions24: '1" PWNED() x="', normal: 4.4, priceChange: 0.1, supplyChange: null, hoursActive: 3, conf: 1 };
-  assert.equal(encodeEntry(e), "5,10,,4,100,,3,1");
+test("purchase history is never wiped: each day keeps the sales rules it began under", async () => {
+  const { salesRulesOf } = await import("./sales.mjs");
+  // An older history: a day counted before salesRules was kept (rules 1), nothing per day yet.
+  const h = { sales: { "2026-11-29": { 5: [10, 2, 100] } }, salesHours: { "2026-11-29": 23 } };
+  const sold = new Map([[5, { units: 1, auctions: 1, gold: 10 }]]);
+  recordHour(h, Date.parse("2026-11-29T23:30:00Z"), sold, { 5: { qty: 10, market: 10 } });
+  recordHour(h, Date.parse("2026-11-30T00:30:00Z"), sold, { 5: { qty: 10, market: 10 } });
+  assert.deepEqual(h.sales["2026-11-29"][5], [11, 3, 110], "kept and added to");
+  assert.deepEqual(h.salesRulesByDay, { "2026-11-29": 1, "2026-11-30": SALES_RULES });
+  h.salesHours["2026-11-30"] = 24;
+  assert.equal(itemStats(h, {}, Date.parse("2026-12-02T12:00:00Z")).baselineDays, 1, "only the day under today's rules is normal");
+  // Today's history files say salesRules 2 for all their days.
+  assert.equal(salesRulesOf({ salesRules: 2 }, "2026-11-28"), 2);
+});
+
+test("encodeEntry: id,listed,normalListed,bought24,normalBought,price permille,conf, whole numbers only", () => {
+  assert.equal(encodeEntry({ id: 14047, qty: 1200, normalListed: 1714.3, bought24: 600, normal: 428.6, priceChange: 0.142, conf: 3 }), "14047,1200,1714,600,429,142,3");
+  assert.equal(encodeEntry({ id: 5, qty: '1" PWNED() x="', normalListed: null, bought24: null, normal: undefined, priceChange: NaN, conf: 0 }), "5,,,,,,0");
   // Only whole-number item IDs from the hourly records become stats.
   const hours = [{ t: NOW - HOUR, diff: true, h: 1, s: { 5: [1, 1, 100], "x PWNED": [1, 1, 100] }, q: {} }];
   assert.deepEqual([...itemStats({ hours }, {}, NOW).stats.keys()], ["5"]);

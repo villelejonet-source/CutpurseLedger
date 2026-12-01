@@ -45,8 +45,7 @@ local function AddLines(tooltip, id, needsShow)
     local trend = ns.Prices.Trending()
     local tr = trend and trend.byItem[id]
     if tr then
-      local names = { hot = "selling fast", climbing = "price climbing", drying = "drying up", cooling = "cooling off" }
-      Row(tooltip, "Trending", "|cff5cdc75" .. (names[tr.list] or tr.list) .. "|r")
+      Row(tooltip, "Trending", "|cff5cdc75" .. tr.list .. "|r")
     end
   end
 

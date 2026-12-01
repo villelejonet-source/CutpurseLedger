@@ -8,13 +8,13 @@ local C = T.C
 
 local function Plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
 
--- Items you own that are on a trending list right now (selling fast, price
--- climbing, drying up). Returns count, first item id, its list key.
+-- Items you own that are on a supply & demand list right now (tightening, busy,
+-- flooding). Returns count, first item id, its list key.
 local function TrendingOwned(owned)
   local t = ns.Prices.Trending()
   if not (t and t.ready) then return 0 end
   local n, firstID, firstList, seen = 0, nil, nil, {}
-  for _, key in ipairs({ "hot", "climbing", "drying" }) do
+  for _, key in ipairs(ns.Prices.TREND_LISTS) do
     for _, e in ipairs(t.lists[key] or {}) do
       if owned[e.id] and not seen[e.id] then
         seen[e.id] = true
@@ -44,7 +44,7 @@ local function Cards()
   cards[#cards + 1] = {
     label = "Trending, you own · " .. n,
     value = name and (name .. (n > 1 and ("  +" .. (n - 1)) or "")) or "None right now",
-    color = C.blue, onClick = function() ns.OpenTab("market", list or "hot") end,
+    color = C.blue, onClick = function() ns.OpenTab("market", list or ns.Prices.TREND_LISTS[1]) end,
   }
   cards[#cards + 1] = {
     label = "Vendor · " .. Plural(count.VENDOR or 0, "item"),

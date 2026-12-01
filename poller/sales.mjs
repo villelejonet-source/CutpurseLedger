@@ -18,19 +18,16 @@
 
 export const TIME_LEFT = { SHORT: 0, MEDIUM: 1, LONG: 2, VERY_LONG: 3 };
 
-// Bumped when the rules above change how much counts as bought. Sales counted
-// under older rules are dropped (resetSales), so the trending baselines and
-// "normal per day" are never a mix of old and new counts.
+// Bumped when the rules above change how much counts as bought. Each day keeps the
+// rules it began under (history.salesRulesByDay) and "normal per day" uses only days
+// counted with the current rules, so it is never a mix of old and new counts.
+// Nothing is deleted on a change: days under the new rules take over as they come.
 export const SALES_RULES = 2;
 
-// Drop sales counted under older rules; they rebuild from the next hours.
-export function resetSales(history) {
-  if ((history.salesRules ?? 1) >= SALES_RULES) return false;
-  history.sales = {};
-  history.salesHours = {};
-  for (const h of history.hours ?? []) { h.s = {}; h.diff = false; delete h.h; }
-  history.salesRules = SALES_RULES;
-  return true;
+// The rules a day of sales was counted with. Days stored before salesRulesByDay
+// was kept used history.salesRules (older counts were dropped back then).
+export function salesRulesOf(history, day) {
+  return history.salesRulesByDay?.[day] ?? history.salesRules ?? 1;
 }
 const HOUR = 3600e3;
 
@@ -145,12 +142,14 @@ export function diffSnapshots(prev, cur) {
 //   history.hours = [{ t, s: { id: [units, auctions, gold] }, q: { id: [qtyListed, market] }, diff, h }, ...]  (last 30)
 //   history.sales = { "YYYY-MM-DD": { id: [units, auctions, gold] } }                                  (120 days)
 //   history.salesHours = { "YYYY-MM-DD": hours covered by sales diffs }  (to know if a day is complete)
+//   history.salesRulesByDay = { "YYYY-MM-DD": SALES_RULES the day began under }
 // span: hours between the two snapshots of the diff (stored as h). Records written
 // before spans were kept have no h: read them as 1 hour.
 export function recordHour(history, t, sold, items, { span = 1, keepHours = 30, keepDays = 120 } = {}) {
   history.hours ??= [];
   history.sales ??= {};
   history.salesHours ??= {};
+  history.salesRulesByDay ??= {};
   const s = {}, q = {};
   if (sold) for (const [id, e] of sold) if (e.units > 0) s[id] = [e.units, e.auctions, Math.round(e.gold)];
   for (const [id, it] of Object.entries(items)) q[id] = [it.qty, it.market];
@@ -160,6 +159,8 @@ export function recordHour(history, t, sold, items, { span = 1, keepHours = 30, 
 
   if (sold) {
     const day = new Date(t).toISOString().slice(0, 10);
+    // A day begun before rules were kept per day keeps the rules it began under.
+    history.salesRulesByDay[day] ??= history.sales[day] ? salesRulesOf(history, day) : SALES_RULES;
     const d = (history.sales[day] ??= {});
     for (const [id, v] of Object.entries(s)) {
       const e = (d[id] ??= [0, 0, 0]);
@@ -168,5 +169,5 @@ export function recordHour(history, t, sold, items, { span = 1, keepHours = 30, 
     history.salesHours[day] = Math.round(((history.salesHours[day] ?? 0) + h) * 100) / 100;
   }
   const oldest = new Date(t - keepDays * 86400e3).toISOString().slice(0, 10);
-  for (const k of Object.keys(history.sales)) if (k < oldest) { delete history.sales[k]; delete history.salesHours[k]; }
+  for (const k of Object.keys(history.sales)) if (k < oldest) { delete history.sales[k]; delete history.salesHours[k]; delete history.salesRulesByDay[k]; }
 }

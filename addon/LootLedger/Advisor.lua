@@ -67,15 +67,17 @@ local function Quality(id)
   return select(3, ns.ItemInfo(id))
 end
 
--- Is demand for an item down, steady, or unknown (nil)? From the feed: the
--- "Cooling off" list, or units bought in the last 24h against a normal day.
+-- Is demand for an item down, steady, or unknown (nil)? From the feed: on the
+-- Flooding list with fewer bought than a steady day, or units bought in the last
+-- 24h against a normal day.
 -- Returns "down" | "steady" | nil, plus the P.Sales record (or nil).
 function A.Demand(id)
   local S = A.SETTINGS
   local s = ns.Prices.Sales and ns.Prices.Sales(id)
   local t = ns.Prices.Trending and ns.Prices.Trending()
   local tr = t and t.ready and t.byItem[id]
-  if tr and tr.list == "cooling" then return "down", s end
+  local e = tr and tr.entry
+  if tr and tr.list == "flooding" and e.bought24 and e.normalBought and e.bought24 < S.demandSteady * e.normalBought then return "down", s end
   if s and s.normal and s.normal >= S.minDemandNormal then
     if s.sold24 <= S.demandDown * s.normal then return "down", s end
     if s.sold24 >= S.demandSteady * s.normal then return "steady", s end
@@ -393,7 +395,7 @@ function A.Decide(id, qty)
   -- Demand signals: trending now, or wanted for high-level quests.
   local trending = ns.Prices.Trending and ns.Prices.Trending()
   local tr = trending and trending.byItem[id]
-  if tr and (tr.list == "hot" or tr.list == "drying") then d.reason = d.reason .. ", in demand right now" end
+  if tr and (tr.list == "tightening" or tr.list == "busy") then d.reason = d.reason .. ", in demand right now" end
   local questLevel = ns.Quests and ns.Quests.Level(id)
   if questLevel and questLevel >= 50 then d.reason = d.reason .. ", people buy it for quests" end
 

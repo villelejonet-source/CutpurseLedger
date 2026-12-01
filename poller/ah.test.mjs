@@ -239,15 +239,14 @@ test("A11: hourly archive: only the chosen houses and items that trade 3+ a day"
   assert.match(r.out, /house 113: hourly archive \+1 items/);
 });
 
-test("A12: the first run with new sales rules drops the old counts and says so", async () => {
+test("A12: purchases counted under older sales rules are kept, never wiped", async () => {
   const today = new Date().toISOString().slice(0, 10);
   const old = { sales: { [today]: { 2589: [5000, 20, 2500] } }, salesHours: { [today]: 24 }, days: {}, months: {} };
   const r = await runFeed({ houses: HOUSES.slice(0, 1), data: { 113: { auctions: [listing(1, 2589, 20, 50)] } } }, { "113.json.gz": old });
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /house 113: sales counted under older rules dropped/);
+  assert.doesNotMatch(r.out, /dropped/);
   const h = await r.read("113.json.gz");
-  assert.equal(h.salesRules, 2);
-  assert.equal(h.sales[today], undefined);
+  assert.deepEqual(h.sales[today][2589], [5000, 20, 2500]);
 });
 
 test("F5: fill chances: a fill table only for commodities on archived houses with enough archive, other lines unchanged", async (t) => {
