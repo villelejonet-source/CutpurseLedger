@@ -300,9 +300,12 @@ for (const house of houses) {
   const trend = trendingLists(history, data.items, data.snapshot.t);
   const listLua = Object.entries(trend.lists)
     .map(([k, list]) => `${k} = { ${list.map((e) => `"${encodeEntry(e)}"`).join(", ")} }`).join(",\n      ");
+  // A normal from one day is no normal for the game's sell advice ("demand dropped"):
+  // -1 (unknown) until there are 2. Trending uses it only behind its higher early bar.
   const salesLines = [];
   for (const s of trend.stats.values()) {
-    if (s.sold24 > 0 || (s.normal ?? 0) > 0) salesLines.push(`[${s.id}]="${int(s.sold24)},${int(s.normal ?? -1)},${int(s.auctions24)}",`);
+    const normal = trend.baselineDays >= 2 ? s.normal ?? -1 : -1;
+    if (s.sold24 > 0 || normal > 0) salesLines.push(`[${s.id}]="${int(s.sold24)},${int(normal)},${int(s.auctions24)}",`);
   }
   const soldUnits = sold ? [...sold.values()].reduce((a, e) => a + e.units, 0) : 0;
 

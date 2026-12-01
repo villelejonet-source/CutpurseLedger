@@ -306,15 +306,16 @@ end
 
 -- Supply & demand, quests and region sales: shown even for items without price history.
 -- The numbers of the item's entry on a Tightening / Busy / Flooding list where it has
--- one (the feed's own), else what the feed has for every item: listed now, the usual
+-- them (the feed's own), else what the feed has for every item: listed now, the usual
 -- quantity listed (history) and purchases.
 function SupplyRows(rows, id, p, h)
   rows[#rows + 1] = { kind = "section", text = "Supply & demand" }
   local t = P.Trending()
   local tr = t and t.ready and t.byItem[id]
   local sales = P.Sales(id)
-  local e = tr and tr.entry or { listed = p.auctions, normalListed = h and h.usualQty,
-    bought24 = sales and sales.sold24, normalBought = sales and sales.normal }
+  local x = tr and tr.entry or {}
+  local e = { listed = x.listed or p.auctions, normalListed = x.normalListed or (h and h.usualQty),
+    bought24 = x.bought24 or (sales and sales.sold24), normalBought = x.normalBought or (sales and sales.normal) }
   local Vs = ns.Views.VsNormal
   if e.listed then
     rows[#rows + 1] = { kind = "row", label = "Listed now", value = tostring(e.listed),
@@ -326,17 +327,12 @@ function SupplyRows(rows, id, p, h)
     if sales then note = note .. ", " .. sales.auctions24 .. " separate auctions" end
     rows[#rows + 1] = { kind = "row", label = "Bought on your AH, last 24h", note = note, value = tostring(e.bought24) }
   end
-  local days = P.DaysOfSupply(e.listed, e.normalBought, e.bought24)
-  if days then
-    rows[#rows + 1] = { kind = "row", label = "Days of supply", note = "listed now / bought per day", value = ns.Views.DaysText(days) }
-  end
+  local days = ns.Views.DaysText(e)
+  if days then rows[#rows + 1] = { kind = "row", label = "Days of supply", note = "listed now / bought in the last 24h", value = days } end
   if tr then
-    local l
-    for _, x in ipairs(ns.Views.trendingLists) do if x.key == tr.list then l = x end end
-    local how = tr.entry.conf == 0 and "from listings and prices, " or tr.entry.conf == 1 and "early signal, " or ""
-    rows[#rows + 1] = { kind = "row", badge = { text = l.label, color = l.color }, label = l.advice, note = how .. "see the " .. l.label .. " list" }
-  elseif t and t.ready then
-    rows[#rows + 1] = { kind = "row", label = "No clear signal", note = "not tightening, busy or flooding right now" }
+    local l = tr.def
+    local how = x.conf == 0 and "from listings and prices, " or x.conf == 1 and "early signal, " or ""
+    rows[#rows + 1] = { kind = "row", badge = { text = l.label, color = C[l.color] }, label = l.advice, note = how .. "see the " .. l.label .. " list" }
   end
   local quests = ns.Quests.For(id)
   if quests then
@@ -354,7 +350,7 @@ end
 
 -- Market tab: "Item" (one item's history) plus the trending lists.
 local subtabs = { { key = "item", label = "Item" } }
-for _, l in ipairs(ns.Views.trendingLists) do subtabs[#subtabs + 1] = { key = l.key, label = l.label } end
+for _, l in ipairs(P.TREND_LISTS) do subtabs[#subtabs + 1] = { key = l.key, label = l.label } end
 ns.RegisterTab({
   key = "market", label = "Market", order = 4, subtabs = subtabs,
   choices = function(sub)

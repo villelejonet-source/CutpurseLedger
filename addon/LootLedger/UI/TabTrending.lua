@@ -8,14 +8,6 @@ local T = ns.Theme
 local C = T.C
 local P = ns.Prices
 
-local LISTS = {
-  { key = "tightening", label = "Tightening", color = C.green, advice = "Price likely to rise: hold, or price higher",
-    desc = "Bought much faster than usual, or fewer listed while the price rises: the price is likely to rise. Hold, or price higher." },
-  { key = "busy",       label = "Busy",       color = C.blue, advice = "Lots of trade: sell at the going price",
-    desc = "Bought much faster than usual, and more listed too: lots of trade. Sell at the going price." },
-  { key = "flooding",   label = "Flooding",   color = C.red, advice = "Price likely to drop: sell early, or skip",
-    desc = "Bought much slower than usual, or more listed while the price falls: the price is likely to drop. Sell early, or skip." },
-}
 local FILTERS = {
   { key = "all",   label = "All" },
   { key = "quest", label = "Quest items" },
@@ -32,21 +24,30 @@ local function Pct(x) return string.format("%+d%%", math.floor(x * 100 + 0.5)) e
 local function Vs(now, normal)
   if not (now and normal and normal > 0) then return "" end
   local r = now / normal
+  if math.abs(r - 1) < 0.01 then return "" end
   return " (" .. (r >= 3 and (math.floor(r + 0.5) .. "x") or Pct(r - 1)) .. ")"
 end
--- "7 hours", "1.3 days", "12 days": busy commodities often have under a day listed.
-local function Days(d)
-  if d < 1 then local h = math.max(1, math.floor(d * 24 + 0.5)) return h .. (h == 1 and " hour" or " hours") end
-  return (d < 10 and string.format("%.1f", d) or math.floor(d + 0.5)) .. " days"
+-- "5 hours of supply (usually 14)", "1.3 days of supply (usually 2.0)": how long
+-- what's listed lasts at the last 24 hours' rate, and usually; nil if nothing was
+-- bought. In hours under a day: busy commodities often have under a day listed.
+local function DaysText(e, what)
+  local d, usual = P.DaysOfSupply(e)
+  if not d then return nil end
+  local hours = d < 1
+  local function num(x)
+    if hours then return math.max(1, math.floor(x * 24 + 0.5)) end
+    return x < 10 and string.format("%.1f", x) or math.floor(x + 0.5)
+  end
+  return num(d) .. (hours and (num(d) == 1 and " hour" or " hours") or " days") .. (what or "")
+    .. (usual and (" (usually " .. num(usual) .. ")") or "")
 end
 
--- "1200 listed (-30%) · 600 bought/day (+40%) · 2 days of supply": the numbers
--- behind a state. e = { listed, normalListed, bought24, normalBought, daysOfSupply }.
+-- "1200 listed (-30%) · 600 bought/day (+40%) · 5 hours of supply (usually 14)":
+-- the numbers behind a state. e = { listed, normalListed, bought24, normalBought }.
 local function SupplyDemandText(e)
   local parts = { e.listed .. " listed" .. Vs(e.listed, e.normalListed) }
   if e.bought24 then parts[#parts + 1] = e.bought24 .. " bought/day" .. Vs(e.bought24, e.normalBought) end
-  local d = e.daysOfSupply
-  if d then parts[#parts + 1] = Days(d) .. " of supply" end
+  parts[#parts + 1] = DaysText(e, " of supply")
   return table.concat(parts, " · ")
 end
 
@@ -89,8 +90,8 @@ end
 
 local function Render(listKey, _, filter)
   local t = P.Trending()
-  local list = LISTS[1]
-  for _, l in ipairs(LISTS) do if l.key == listKey then list = l end end
+  local list = P.TREND_LISTS[1]
+  for _, l in ipairs(P.TREND_LISTS) do if l.key == listKey then list = l end end
   local status = P.Status()
   local rows = { { kind = "title", icon = T.GOLD_ICON, text = "Trending", sub = (status.houseName or "your auction house") .. (status.house and (" " .. status.house) or "") .. ", last 24 hours" } }
 
@@ -141,11 +142,10 @@ local function Render(listKey, _, filter)
     rows[#rows + 1] = { kind = "note", text = waiting > 0 and "Loading item details..." or "Nothing here right now." }
   end
   rows[#rows + 1] = { kind = "space", h = 6 }
-  rows[#rows + 1] = { kind = "note", text = ("Listed now and bought in the last 24 hours, each against the item's usual (%d full days of purchase data). Days of supply: listed now / bought per day. Greys and items that can't be traded are hidden. Badge: how sure the signal is (listings = from listings and prices only), or Quest N = needed for a level N quest (via Questie)."):format(t.baselineDays) }
+  rows[#rows + 1] = { kind = "note", text = ("Listed now and bought in the last 24 hours, each against the item's usual (%d full days of purchase data). Supply: how long what's listed lasts at the last 24 hours' rate (usually: the usual listed at a normal day's rate). Greys and items that can't be traded are hidden. Badge: how sure the signal is (listings = from listings and prices only), or Quest N = needed for a level N quest (via Questie)."):format(t.baselineDays) }
   return rows
 end
 
 ns.Views.trending = Render  -- shown as Market > Tightening / Busy / Flooding
-ns.Views.trendingLists = LISTS
 ns.Views.trendingFilters = FILTERS
-ns.Views.VsNormal, ns.Views.DaysText = Vs, Days  -- for Market > Item's Supply & demand
+ns.Views.VsNormal, ns.Views.DaysText = Vs, DaysText  -- for Market > Item's Supply & demand

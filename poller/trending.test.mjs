@@ -174,7 +174,8 @@ test("A6: baseline days with missing hours are scaled to 24 hours, like the last
 const dayKeyOf = (t) => new Date(t).toISOString().slice(0, 10);
 // spec: id -> { market, qty (listed now), usual (listed on earlier days, default qty), normal (bought a
 // day on earlier days), today(i) -> [units, auctions] bought in hour i (0 = 23 hours ago),
-// marketThen (24 hours ago), qtyAt(i) (listed in hour i, default qty) }.
+// marketThen (the first 3 hours), marketAt(i) (price in hour i), qtyAt(i) (listed in hour i, default qty;
+// 0 = not on the house, as the hourly records have it) }.
 // 7 earlier days of listings; salesDays complete days of purchases before the last 24 hours.
 function history(spec, { salesDays = 6 } = {}) {
   const h = { hours: [], sales: {}, salesHours: {}, salesRules: 2, days: {} };
@@ -194,13 +195,14 @@ function history(spec, { salesDays = 6 } = {}) {
     for (const [id, x] of Object.entries(spec)) {
       const [units, auctions] = x.today(i);
       if (units > 0) s[id] = [units, auctions, units * x.market];
-      q[id] = [x.qtyAt?.(i) ?? x.qty, i === 0 ? x.marketThen ?? x.market : x.market];
+      const qty = x.qtyAt?.(i) ?? x.qty;
+      if (qty > 0) q[id] = [qty, x.marketAt?.(i) ?? (i < 3 ? x.marketThen ?? x.market : x.market)];
     }
     h.hours.push({ t: NOW - (23 - i) * HOUR, s, q, diff: true, h: 1 });
   }
   return h;
 }
-const itemsOf = (spec) => Object.fromEntries(Object.entries(spec).map(([id, x]) => [id, { market: x.market, qty: x.qty }]));
+const itemsOf = (spec) => Object.fromEntries(Object.entries(spec).filter(([, x]) => x.qty > 0).map(([id, x]) => [id, { market: x.marketAt?.(23) ?? x.market, qty: x.qty }]));
 const ids = (list) => list.map((e) => e.id);
 const perHour = (units, auctions) => () => [units, auctions];
 const lists = (spec, opts) => trendingLists(history(spec, opts), itemsOf(spec), NOW);
@@ -232,6 +234,10 @@ const SUPPLY = {
   2321: { normal: 300, market: 1000, marketThen: 800, qty: 400, usual: 1200, qtyAt: (i) => (i === 23 ? 400 : 1200), today: perHour(12.5, 4) },
   // Only a handful listed, price doubled: too small to judge.
   8170: { normal: 0, market: 40000, marketThen: 19000, qty: 2, usual: 15, today: () => [0, 0] },
+  // A third of the usual listed and the price up, but buyers fell to 0.7x normal: quiet, not tightening.
+  2322: { normal: 300, market: 1000, marketThen: 800, qty: 400, usual: 1200, today: perHour(8.75, 3) },
+  // Twice the usual listed and the price down, but bought 1.5x normal: not flooding.
+  2323: { normal: 300, market: 900, marketThen: 1000, qty: 3000, usual: 1000, today: perHour(18.75, 6) },
 };
 
 test("demand up: tightening, or busy with more listed too; a bulk buyout, a tiny market and normal trade aren't listed", () => {
@@ -254,10 +260,10 @@ test("a supply move without a demand move counts only when the price agrees, hol
   assert.deepEqual(l.busy, []);
 });
 
-test("lists are ranked by gold at stake: units off normal (listed and bought) times the price", () => {
+test("lists are ranked by gold at stake: units off normal (listed and bought) times the lower price of now and 24h ago", () => {
   const { lists: l } = lists({ ...SPEC, ...SUPPLY });
-  assert.deepEqual(ids(l.tightening), [2318, 14047]); // 800 fewer listed at 10s, against 400 more bought at 10s
-  assert.equal(l.tightening[0].score, 800 * 1000);
+  assert.deepEqual(ids(l.tightening), [2318, 14047]); // 800 fewer listed at 8s, against 400 more bought at 10s
+  assert.equal(l.tightening[0].score, 800 * 800);
 });
 
 test("confidence: early with 1 complete day of purchases (demand needs 3x), moderate with 2-4, strong with 5+", () => {
@@ -276,8 +282,9 @@ test("before a complete day of purchase data: tightening and flooding from listi
   const r = lists({ ...SPEC, ...SUPPLY }, { salesDays: 0 });
   assert.ok(r.ready, "listings are there from the start: never an empty screen");
   assert.equal(r.baselineDays, 0);
-  assert.deepEqual(ids(r.lists.tightening), [2318]);
-  assert.deepEqual(ids(r.lists.flooding), [2320]);
+  // Without a normal day, buyers can't be checked: 2322 and 2323 count on listings and price.
+  assert.deepEqual(ids(r.lists.tightening), [2318, 2322]);
+  assert.deepEqual(ids(r.lists.flooding), [2320, 2323]);
   assert.deepEqual(r.lists.busy, []);
   assert.ok([...r.lists.tightening, ...r.lists.flooding].every((e) => e.conf === 0));
   // Bought in the last 24 hours is known, a normal day isn't yet.
@@ -325,4 +332,21 @@ test("encodeEntry: id,listed,normalListed,bought24,normalBought,price permille,c
   // Only whole-number item IDs from the hourly records become stats.
   const hours = [{ t: NOW - HOUR, diff: true, h: 1, s: { 5: [1, 1, 100], "x PWNED": [1, 1, 100] }, q: {} }];
   assert.deepEqual([...itemStats({ hours }, {}, NOW).stats.keys()], ["5"]);
+});
+
+test("one odd hour of price isn't a move: prices are the median of the 3 newest and the 3 oldest hours", () => {
+  // A third of the usual listed; the price jumped 10x in the latest hour only, then in 2 of 3.
+  const spike = (n) => ({ 2318: { ...SUPPLY[2318], marketThen: undefined, market: 1000, marketAt: (i) => (i >= 24 - n ? 10000 : 1000) } });
+  assert.deepEqual(lists(spike(1), { salesDays: 0 }).lists.tightening, []);
+  const two = lists(spike(2), { salesDays: 0 }).lists.tightening;
+  assert.deepEqual(ids(two), [2318]);
+  assert.equal(two[0].priceChange, 9);
+  assert.equal(two[0].score, 800 * 1000, "gold at stake at the lower price, not the spike");
+});
+
+test("an item sold out now counts: 0 listed against its usual, at its last known price", () => {
+  const spec = { 7080: { normal: 200, market: 1000, qty: 0, usual: 100, qtyAt: (i) => (i < 20 ? 100 : 0), today: perHour(25, 6) } };
+  const t = lists(spec).lists.tightening;
+  assert.deepEqual(ids(t), [7080]);
+  assert.equal(encodeEntry(t[0]), "7080,0,100,600,200,,3"); // no price change without 3 hours of prices
 });

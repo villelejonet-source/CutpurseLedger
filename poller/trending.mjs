@@ -18,7 +18,7 @@
 // history.days (listings per day) and the current items { id: { market, qty } }.
 
 import { baseline, dayKey } from "./analysis.mjs";
-import { allDays, int } from "./history.mjs";
+import { allDays, int, recentMedians } from "./history.mjs";
 import { toId } from "./feed.mjs";
 import { salesRulesOf, SALES_RULES } from "./sales.mjs";
 
@@ -37,7 +37,9 @@ export const TREND = {
   demandRatio: 2,            // bought 2x normal or more = up, half or less = down
   earlyDemandRatio: 3,       // with only 1 complete day of purchases: 3x / a third
   supplyRatio: 1.5,          // listed 1.5x usual or more = up, two thirds or less = down
-  priceMove: 0.05,           // a supply move without a demand move counts with the price 5%+ the same way
+  priceMove: 0.05,           // a supply move without a demand move counts with the price 5%+ the same way...
+  buyersStay: 0.8,           // ...and, where a normal day is known, fewer listed still bought at 0.8x normal+
+  buyersNoMore: 1.25,        // ...or more listed bought at no more than 1.25x normal (else it's just quiet)
 
   minNormalAuctions: 8,      // demand is judged only for items normally bought in 8+ separate
                              // auctions a day (a "normal" from one or two big buys is no normal)
@@ -59,7 +61,9 @@ export function itemStats(history, items, now, S = TREND) {
   const diffHours = hours.filter((h) => h.diff);
   // Hours of trading the diffs cover (a diff after an outage spans several hours).
   const coverage = Math.round(diffHours.reduce((a, h) => a + (h.h ?? 1), 0) * 100) / 100;
-  const oldest = hours[0];
+  // Price now and 24 hours ago: the median of the 3 newest and of the 3 oldest hours
+  // (none without all 3), so one odd hour (a few cheap listings bought out) doesn't make a move.
+  const priceNow = recentMedians(hours), priceThen = recentMedians(hours.slice(0, 3));
 
   // Complete days of purchases before the 24h window, counted under today's sales
   // rules (days counted under older rules are kept, just not mixed in), newest last.
@@ -72,8 +76,9 @@ export function itemStats(history, items, now, S = TREND) {
   const listDays = history.days ? allDays(history, now).filter((d) => d < dayKey(now)) : [];
 
   const ids = new Set(Object.keys(items));
-  // Only whole-number IDs: they go into Prices.lua as table keys.
-  for (const h of hours) for (const id of Object.keys(h.s)) if (toId(id)) ids.add(id);
+  // Only whole-number IDs: they go into Prices.lua as table keys. Listed in the last
+  // 24 hours counts too: an item sold out now is the tightest of all.
+  for (const h of hours) for (const id of [...Object.keys(h.s), ...Object.keys(h.q ?? {})]) if (toId(id)) ids.add(id);
 
   const stats = new Map();
   for (const id of ids) {
@@ -98,7 +103,7 @@ export function itemStats(history, items, now, S = TREND) {
     }));
 
     const it = items[id];
-    const old = oldest?.q?.[id];
+    const market = it?.market ?? hours.findLast((h) => h.q?.[id])?.q[id][1] ?? null; // sold out: its last price
     const recent = diffHours.slice(-3).filter((h) => (h.s[id]?.[0] ?? 0) >= Math.max(1, ((normal ?? 0) / 24) * 1.5)).length;
     stats.set(id, {
       id: Number(id),
@@ -110,8 +115,9 @@ export function itemStats(history, items, now, S = TREND) {
       recentActive: recent,
       normal,
       normalAuctions,
-      market: it?.market ?? null,
-      marketThen: old ? old[1] : null,
+      market,
+      price: priceNow[id] ?? null,
+      priceThen: priceThen[id] ?? null,
       qty: it?.qty ?? 0,
       recentQty: hours.slice(-3).map((h) => h.q?.[id]?.[0] ?? 0), // units listed in the last 3 hours
       normalListed,
@@ -124,8 +130,9 @@ export function itemStats(history, items, now, S = TREND) {
 const dir = (x, normal, r) => (x >= r * normal ? 1 : x <= normal / r ? -1 : 0);
 
 // The three lists. Each entry: the item's stats plus `score` (gold at stake: units
-// off normal, listed and bought, times the price), `priceChange`, `conf` (0 listings
-// and prices only, 1 early, 2 moderate, 3 strong) and `bought24` (null if unknown).
+// off normal, listed and bought, times the lower of the price now and 24 hours ago),
+// `priceChange`, `conf` (0 listings and prices only, 1 early, 2 moderate, 3 strong)
+// and `bought24` (null if unknown).
 export function trendingLists(history, items, now, S = TREND) {
   const { stats, coverage, baselineDays, listingDays } = itemStats(history, items, now, S);
   const lists = { tightening: [], busy: [], flooding: [] };
@@ -137,8 +144,10 @@ export function trendingLists(history, items, now, S = TREND) {
   const demandRatio = baselineDays === 1 ? S.earlyDemandRatio : S.demandRatio;
 
   for (const s of stats.values()) {
-    if (!s.market) continue;
-    const priceChange = s.marketThen ? s.market / s.marketThen - 1 : null;
+    const now = s.price ?? s.market;
+    if (!now) continue;
+    const priceChange = s.price && s.priceThen ? s.price / s.priceThen - 1 : null;
+    const p = Math.min(now, s.priceThen ?? now); // a price spike doesn't inflate what's at stake
 
     // Supply: off its usual amount now and in 2 of the last 3 hours (not one weird hour).
     let supply = 0;
@@ -153,17 +162,19 @@ export function trendingLists(history, items, now, S = TREND) {
     let demand = judged ? dir(s.sold24, s.normal, demandRatio) : 0;
     const spreadOk = s.auctions24 >= S.minAuctions24 && s.hoursActive >= S.minHoursActive && s.maxHourShare < S.maxHourShare;
     if (demand === 1 && !(s.gold24 >= S.minGold24 && spreadOk && s.recentActive >= S.persistHours)) demand = 0;
-    if (demand === -1 && s.normal * s.market < S.minNormalGold) demand = 0;
+    if (demand === -1 && s.normal * p < S.minNormalGold) demand = 0;
+    const normalKnown = hoursOk && s.normal > 0;
 
     let state = null;
     if (demand === 1) state = supply === 1 ? "busy" : "tightening";
     else if (demand === -1) state = supply === -1 ? null : "flooding"; // both down: quiet
-    // No clear demand move (or none to judge): a supply move counts when the price agrees.
-    else if (supply === -1 && priceChange >= S.priceMove) state = "tightening";
-    else if (supply === 1 && priceChange <= -S.priceMove) state = "flooding";
+    // No clear demand move (or none to judge): a supply move counts when the price
+    // agrees and buyers, where known, haven't gone the other way.
+    else if (supply === -1 && priceChange >= S.priceMove && !(normalKnown && s.sold24 < S.buyersStay * s.normal)) state = "tightening";
+    else if (supply === 1 && priceChange <= -S.priceMove && !(normalKnown && s.sold24 > S.buyersNoMore * s.normal)) state = "flooding";
     if (!state) continue;
 
-    const score = s.market * (Math.abs(s.qty - (s.normalListed ?? s.qty)) + (judged ? Math.abs(s.sold24 - s.normal) : 0));
+    const score = p * (Math.abs(s.qty - (s.normalListed ?? s.qty)) + (judged ? Math.abs(s.sold24 - s.normal) : 0));
     if (score < S.minStake) continue;
     const conf = !judged ? 0 : baselineDays === 1 ? 1 : baselineDays >= S.strongDays ? 3 : 2;
     lists[state].push({ ...s, bought24: hoursOk ? s.sold24 : null, score, priceChange, conf });

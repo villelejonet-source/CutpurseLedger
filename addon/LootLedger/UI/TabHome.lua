@@ -14,12 +14,12 @@ local function TrendingOwned(owned)
   local t = ns.Prices.Trending()
   if not (t and t.ready) then return 0 end
   local n, firstID, firstList, seen = 0, nil, nil, {}
-  for _, key in ipairs(ns.Prices.TREND_LISTS) do
-    for _, e in ipairs(t.lists[key] or {}) do
+  for _, l in ipairs(ns.Prices.TREND_LISTS) do
+    for _, e in ipairs(t.lists[l.key] or {}) do
       if owned[e.id] and not seen[e.id] then
         seen[e.id] = true
         n = n + 1
-        firstID, firstList = firstID or e.id, firstList or key
+        firstID, firstList = firstID or e.id, firstList or l.key
       end
     end
   end
@@ -44,7 +44,7 @@ local function Cards()
   cards[#cards + 1] = {
     label = "Trending, you own · " .. n,
     value = name and (name .. (n > 1 and ("  +" .. (n - 1)) or "")) or "None right now",
-    color = C.blue, onClick = function() ns.OpenTab("market", list or ns.Prices.TREND_LISTS[1]) end,
+    color = C.blue, onClick = function() ns.OpenTab("market", list or ns.Prices.TREND_LISTS[1].key) end,
   }
   cards[#cards + 1] = {
     label = "Vendor · " .. Plural(count.VENDOR or 0, "item"),

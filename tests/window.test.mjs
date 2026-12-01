@@ -77,6 +77,9 @@ test("Market lists: Tightening, Busy and Flooding, each row with listed, bought 
   const text = get(`${rowsFull}(ns.Views.trending("tightening", nil, "all"))`);
   assert.match(text, /From listings and prices; purchase data is rebuilding\./);
   assert.match(text, /row:listings Light Leather\|400 listed \(-67%\) · 300 bought\/day · 1\.3 days of supply · price \+25%\|/);
+  // Usually: usual listed / normal bought; in hours under a day; no "(+0%)" under 1%.
+  run(`local e = ns.Prices.Trending().lists.tightening[1]; e.listed, e.normalBought, e.normalListed = 100, 302, 3600`);
+  assert.match(get(`${rowsFull}(ns.Views.trending("tightening", nil, "all"))`), /\|100 listed \(-97%\) · 300 bought\/day · 8 hours of supply \(usually 286\) · price/);
   const busy = get(`${rowsFull}(ns.Views.trending("busy", nil, "all"))`);
   assert.match(busy, /Busy needs it/);
   assert.match(busy, /Nothing here right now/);
@@ -98,14 +101,14 @@ test("Market > Item: Supply & demand shows listed vs usual, bought vs normal, da
   assert.match(leather, /section:Supply & demand/);
   assert.match(leather, /row:Listed now\|usually ~1200 \(-67%\)\|400/);
   assert.match(leather, /row:Bought on your AH, last 24h\|normal not known yet, 40 separate auctions\|300/);
-  assert.match(leather, /row:Days of supply\|listed now \/ bought per day\|1\.3 days/);
+  assert.match(leather, /row:Days of supply\|listed now \/ bought in the last 24h\|1\.3 days/);
   assert.match(leather, /row:Tightening Price likely to rise: hold, or price higher\|from listings and prices, see the Tightening list/);
   assert.doesNotMatch(leather, /section:Supply\n/);
   run(`ns.OpenMarket(2589)`);
   const linen = get(`${rowsFull}(ns.GetTab("market").render("item", nil, "day"))`);
   assert.match(linen, /row:Bought on your AH, last 24h\|normal ~200\/day \(3x\), 50 separate auctions\|600/);
-  assert.match(linen, /row:Days of supply\|[^|]*\|4\.5 days/);
-  assert.match(linen, /row:No clear signal\|/);
+  assert.match(linen, /row:Days of supply\|[^|]*\|1\.5 days/);
+  assert.doesNotMatch(linen, /Tightening|Busy|Flooding|signal/, "on no list: no state row");
 });
 
 test("Home: 'Trending, you own' counts owned items on the new lists and opens that list", () => {

@@ -49,16 +49,31 @@ test("price down and Flooding with fewer bought than a steady day: sell, demand 
   assert.match(d.reason, /demand dropped/);
 });
 
-test("Flooding from more listed while buyers stay is not 'demand dropped'", () => {
-  const d = decide({ market: 600, list: `flooding = { "${ID},900,300,95,100,-150,2" }` });
-  assert.doesNotMatch(d.reason, /demand dropped/);
+test("Flooding from more listed while buyers stay, or of an item bought under 5 a day, is not 'demand dropped'", () => {
+  assert.doesNotMatch(decide({ market: 600, list: `flooding = { "${ID},900,300,95,100,-150,2" }` }).reason, /demand dropped/);
+  assert.doesNotMatch(decide({ market: 600, list: `flooding = { "${ID},900,300,1,4,-150,2" }` }).reason, /demand dropped/);
 });
 
-test("Tightening or Busy: in demand right now", () => {
-  for (const key of ["tightening", "busy"]) {
-    assert.match(decide({ market: 1000, list: `${key} = { "${ID},300,300,300,100,,2" }` }).reason, /in demand right now/);
+test("in demand right now: Busy, or bought 2x normal; Tightening from listings alone says fewer listed", () => {
+  for (const list of [`busy = { "${ID},600,300,150,100,,2" }`, `tightening = { "${ID},300,300,300,100,,2" }`]) {
+    assert.match(decide({ market: 1000, list }).reason, /in demand right now/);
   }
-  assert.doesNotMatch(decide({ market: 1000, list: `flooding = { "${ID},900,300,95,100,-150,2" }` }).reason, /in demand/);
+  const supplyOnly = decide({ market: 1000, list: `tightening = { "${ID},100,300,95,100,300,0" }` }).reason;
+  assert.doesNotMatch(supplyOnly, /in demand/);
+  assert.match(supplyOnly, /fewer listed than usual/);
+  assert.doesNotMatch(decide({ market: 1000, list: `flooding = { "${ID},900,300,95,100,-150,2" }` }).reason, /in demand|fewer listed/);
+});
+
+test("tooltip: the item's list by its name and colour", () => {
+  const { run, get } = luaVM({ files: [...FILES, "Tooltip.lua", "UI/Theme.lua"], before: feed({ market: 600, list: `flooding = { "${ID},900,300,95,100,-150,2" }` }) + `
+    Enum = { TooltipDataType = { Item = 0 } }
+    TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) TT_FN = fn end }
+    TT = { lines = {} }
+    function TT:AddDoubleLine(l, r) self.lines[#self.lines + 1] = l .. " = " .. r end
+    function TT:AddLine(l) self.lines[#self.lines + 1] = l end
+    GameTooltip = TT` });
+  run(`TT_FN(TT, { id = ${ID} }); OUT = table.concat(TT.lines, "\\n")`);
+  assert.match(get("OUT"), /Trending = \|cffff6b6bFlooding\|r/);
 });
 
 test("a small dip (15% below) with demand steady: list, it rarely comes back", () => {

@@ -45,7 +45,7 @@ local function AddLines(tooltip, id, needsShow)
     local trend = ns.Prices.Trending()
     local tr = trend and trend.byItem[id]
     if tr then
-      Row(tooltip, "Trending", "|cff5cdc75" .. tr.list .. "|r")
+      Row(tooltip, "Trending", ns.Theme.Color(tr.def.label, ns.Theme.C[tr.def.color]))
     end
   end
 

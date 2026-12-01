@@ -111,7 +111,7 @@ test("C5: loot is not locked to a guessed house's price either", () => {
   assert.equal(vm.get("ns.db.acts.skinning.lootV[2318]"), null);
 });
 
-test("supply & demand entries: parsed field by field; malformed ones dropped; days of supply from the normal, else the last 24h", () => {
+test("supply & demand entries: parsed field by field; malformed ones dropped; days of supply now and usually", () => {
   const { get } = luaVM({
     files: FILES,
     before: feed(`houses = { [113] = { name = "Horde", faction = "Horde", updated = 1800000000, listings = 10, days = 3, items = {},
@@ -123,10 +123,13 @@ test("supply & demand entries: parsed field by field; malformed ones dropped; da
   assert.equal(get(`#${T}.lists.tightening`), 2);
   assert.equal(get(`${T}.lists.tightening[1].normalListed`), 1200);
   assert.equal(get(`${T}.lists.tightening[1].priceChange`), 0.25);
-  assert.equal(get(`${T}.lists.tightening[1].daysOfSupply`), 4, "400 listed / 100 a day normally");
-  assert.equal(get(`${T}.lists.flooding[1].daysOfSupply`), 22.5, "no normal yet: 900 / 40 bought in 24h");
-  assert.equal(get(`${T}.lists.tightening[2].daysOfSupply`), null, "nothing bought: no days of supply");
+  const dos = (e) => `(function() local d, u = ns.Prices.DaysOfSupply(${e}) return tostring(d) .. "/" .. tostring(u) end)()`;
+  assert.equal(get(dos(`${T}.lists.tightening[1]`)), "1.3333333333333/12.0", "400 listed / 300 bought in 24h; usually 1200 / 100");
+  assert.equal(get(dos(`${T}.lists.flooding[1]`)), "22.5/nil", "no normal yet: no usual");
+  assert.equal(get(dos(`${T}.lists.tightening[2]`)), "nil/nil", "nothing bought: no days of supply");
   assert.equal(get(`${T}.lists.tightening[2].bought24`), null);
+  assert.equal(get(`${T}.byItem[2318].def.label`), "Tightening");
+  assert.equal(get(`ns.Prices.TREND_LISTS[3].key`), "flooding");
   assert.equal(get(`#${T}.lists.busy`), 0);
   assert.equal(get(`${T}.byItem[2589].list`), "flooding");
 });
