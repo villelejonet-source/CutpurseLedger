@@ -116,7 +116,7 @@ export function itemStats(history, items, now, S = TREND) {
       normal,
       normalAuctions,
       market,
-      price: priceNow[id] ?? null,
+      price: priceNow[id] ?? (it ? null : market), // sold out now: its last known price
       priceThen: priceThen[id] ?? null,
       qty: it?.qty ?? 0,
       recentQty: hours.slice(-3).map((h) => h.q?.[id]?.[0] ?? 0), // units listed in the last 3 hours

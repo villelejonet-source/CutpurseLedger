@@ -79,7 +79,12 @@ test("Market lists: Tightening, Busy and Flooding, each row with listed, bought 
   assert.match(text, /row:listings Light Leather\|400 listed \(-67%\) · 300 bought\/day · 1\.3 days of supply · price \+25%\|/);
   // Usually: usual listed / normal bought; in hours under a day; no "(+0%)" under 1%.
   run(`local e = ns.Prices.Trending().lists.tightening[1]; e.listed, e.normalBought, e.normalListed = 100, 302, 3600`);
-  assert.match(get(`${rowsFull}(ns.Views.trending("tightening", nil, "all"))`), /\|100 listed \(-97%\) · 300 bought\/day · 8 hours of supply \(usually 286\) · price/);
+  assert.match(get(`${rowsFull}(ns.Views.trending("tightening", nil, "all"))`), /\|100 listed \(-97%\) · 300 bought\/day · 8 hours of supply \(usually 12 days\) · price/);
+  // The usual in its own unit; nothing listed is "sold out".
+  run(`local e = ns.Prices.Trending().lists.tightening[1]; e.listed, e.normalBought, e.normalListed = 10, 100, 280`);
+  assert.match(get(`${rowsFull}(ns.Views.trending("tightening", nil, "all"))`), /· 1 hour of supply \(usually 2\.8 days\) ·/);
+  run(`ns.Prices.Trending().lists.tightening[1].listed = 0`);
+  assert.match(get(`${rowsFull}(ns.Views.trending("tightening", nil, "all"))`), /\|0 listed \(-100%\) · 300 bought\/day \(3x\) · sold out \(usually 2\.8 days\) · price/);
   const busy = get(`${rowsFull}(ns.Views.trending("busy", nil, "all"))`);
   assert.match(busy, /Busy needs it/);
   assert.match(busy, /Nothing here right now/);

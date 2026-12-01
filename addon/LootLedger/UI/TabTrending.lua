@@ -27,19 +27,19 @@ local function Vs(now, normal)
   if math.abs(r - 1) < 0.01 then return "" end
   return " (" .. (r >= 3 and (math.floor(r + 0.5) .. "x") or Pct(r - 1)) .. ")"
 end
--- "5 hours of supply (usually 14)", "1.3 days of supply (usually 2.0)": how long
--- what's listed lasts at the last 24 hours' rate, and usually; nil if nothing was
--- bought. In hours under a day: busy commodities often have under a day listed.
+-- "7 hours", "1.3 days", "12 days": in hours under a day, as busy commodities often
+-- have under a day listed.
+local function Span(x)
+  if x < 1 then local h = math.max(1, math.floor(x * 24 + 0.5)) return h .. (h == 1 and " hour" or " hours") end
+  return (x < 10 and string.format("%.1f", x) or math.floor(x + 0.5)) .. " days"
+end
+-- "1 hour of supply (usually 2.8 days)", "sold out (usually 14 hours)": how long
+-- what's listed lasts at the last 24 hours' rate, and usually; nil if not known.
 local function DaysText(e, what)
   local d, usual = P.DaysOfSupply(e)
-  if not d then return nil end
-  local hours = d < 1
-  local function num(x)
-    if hours then return math.max(1, math.floor(x * 24 + 0.5)) end
-    return x < 10 and string.format("%.1f", x) or math.floor(x + 0.5)
-  end
-  return num(d) .. (hours and (num(d) == 1 and " hour" or " hours") or " days") .. (what or "")
-    .. (usual and (" (usually " .. num(usual) .. ")") or "")
+  local now = e.listed == 0 and "sold out" or d and (Span(d) .. (what or ""))
+  if not now then return nil end
+  return now .. (usual and (" (usually " .. Span(usual) .. ")") or "")
 end
 
 -- "1200 listed (-30%) · 600 bought/day (+40%) · 5 hours of supply (usually 14)":

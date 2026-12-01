@@ -348,5 +348,5 @@ test("an item sold out now counts: 0 listed against its usual, at its last known
   const spec = { 7080: { normal: 200, market: 1000, qty: 0, usual: 100, qtyAt: (i) => (i < 20 ? 100 : 0), today: perHour(25, 6) } };
   const t = lists(spec).lists.tightening;
   assert.deepEqual(ids(t), [7080]);
-  assert.equal(encodeEntry(t[0]), "7080,0,100,600,200,,3"); // no price change without 3 hours of prices
+  assert.equal(encodeEntry(t[0]), "7080,0,100,600,200,0,3"); // price change: last known vs 24h ago
 });
