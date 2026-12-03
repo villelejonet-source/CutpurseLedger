@@ -38,19 +38,45 @@ local function NewEntries()
   return fresh
 end
 
+-- Offers waiting to be shown, oldest first: { msg, link, qty }. One popup at a
+-- time; the next shows once the current one closes. All dropped when the vendor
+-- closes, since buying back needs the vendor open.
+local offers = {}
+local showing = false
+
+local function ShowNext()
+  if showing or not offers[1] then return end
+  local o = table.remove(offers, 1)
+  showing = true
+  if not StaticPopup_Show("LOOTLEDGER_BUYBACK", o.msg, nil, { link = o.link, qty = o.qty }) then
+    showing = false  -- the popup couldn't open (e.g. too many dialogs); drop this one
+  end
+end
+
+-- Find the sold stack again (the list may have shifted since the popup opened):
+-- same link and same stack size, newest first, so the stack that was just sold.
+local function FindBuyback(link, qty)
+  for i = (GetNumBuybackItems() or 0), 1, -1 do
+    if GetBuybackItemLink(i) == link then
+      local _, _, _, n = GetBuybackItemInfo(i)
+      if (n or 1) == qty then return i end
+    end
+  end
+end
+
 StaticPopupDialogs["LOOTLEDGER_BUYBACK"] = {
   text = "%s",
   button1 = "Buy back",
   button2 = "Keep sold",
   OnAccept = function(_, data)
-    -- Find it again: the list may have shifted since the popup opened.
-    for i = (GetNumBuybackItems() or 0), 1, -1 do
-      if GetBuybackItemLink(i) == data.link then
-        BuybackItem(i)
-        return
-      end
-    end
+    local i = FindBuyback(data.link, data.qty)
+    if i then BuybackItem(i); return end
     ns.Print("Couldn't find " .. data.link .. " on the buyback list any more.")
+  end,
+  -- Show the next offer a moment later, not from inside the popup's own hide.
+  OnHide = function()
+    showing = false
+    if offers[1] then C_Timer.After(0, ShowNext) end
   end,
   timeout = 0,
   whileDead = true,
@@ -78,7 +104,8 @@ local function Check(e)
     :format(e.link, qtyText, ns.Money(vendor), ns.Money(ahNet))
   ns.Print("|cffff6b6bSold below AH value:|r " .. e.link .. qtyText .. " for " .. ns.Money(vendor)
     .. ", AH ~" .. ns.Money(ahNet))
-  StaticPopup_Show("LOOTLEDGER_BUYBACK", msg, nil, { link = e.link })
+  offers[#offers + 1] = { msg = msg, link = e.link, qty = e.qty }
+  ShowNext()
   if PlaySound and SOUNDKIT and SOUNDKIT.RAID_WARNING then PlaySound(SOUNDKIT.RAID_WARNING) end
 end
 
@@ -86,4 +113,9 @@ ns.On("MERCHANT_SHOW", TakeSnapshot)
 ns.On("MERCHANT_UPDATE", function()
   for _, e in ipairs(NewEntries()) do Check(e) end
   TakeSnapshot()
+end)
+ns.On("MERCHANT_CLOSED", function()
+  offers = {}
+  if showing and StaticPopup_Hide then StaticPopup_Hide("LOOTLEDGER_BUYBACK") end
+  showing = false
 end)

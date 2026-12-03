@@ -12,6 +12,7 @@
 //   SERVER_TAKE_ITEM(i, a) / SERVER_TAKE_MONEY(i)   what the server does after a mail click
 //   TRADE_LOG          every ns.Trade.{Sale,Returned,Vendored,Posted,Bought,Unmatched} call, as text
 //   LOG(i)             gold log entry i (1 = newest) as "source amount [itemID] [qty]"
+//   ERRORS             errors the addon caught and reported (geterrorhandler); run() throws the first
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -35,6 +36,10 @@ FACTION = "Horde"
 UnitFactionGroup = function() return FACTION end
 PRINTED = {}
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) PRINTED[#PRINTED + 1] = m end }
+-- Errors the addon catches (xpcall with ns.ReportError) land here; run() rethrows them,
+-- so a caught error still fails the test. A test that expects one reads and clears ERRORS.
+ERRORS = {}
+geterrorhandler = function() return function(e) ERRORS[#ERRORS + 1] = tostring(e) end end
 InRepairMode = function() return false end
 GetQuestReward = function() end
 TakeTaxiNode = function() end
@@ -245,7 +250,11 @@ export function luaVM({ files = ["Core.lua", "Gathering.lua", "Trade.lua", "Ledg
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
   const err = () => to_jsstring(lua.lua_tostring(L, -1));
-  const run = (code) => { if (lauxlib.luaL_dostring(L, to_luastring(code)) !== 0) throw new Error(err()); };
+  const CHECK = to_luastring("if ERRORS and #ERRORS > 0 then local e = ERRORS[1]; ERRORS = {}; error(e, 0) end");
+  const run = (code) => {
+    if (lauxlib.luaL_dostring(L, to_luastring(code)) !== 0) throw new Error(err());
+    if (lauxlib.luaL_dostring(L, CHECK) !== 0) throw new Error(err());
+  };
   const get = (expr) => {
     run(`__out = (${expr})`);
     lua.lua_getglobal(L, to_luastring("__out"));

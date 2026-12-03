@@ -34,11 +34,15 @@ function L.IsOpen(ctx) return open[ctx] end
 ---------------------------------------------------------------------------
 -- Recording
 ---------------------------------------------------------------------------
--- Money moved since the session started, by source (not saved).
+-- Money moved since the session started, by source: ns.db.session's
+-- inc, exp and bySrc (see Core).
 local session
-local function ResetSession() session = { inc = 0, exp = 0, bySrc = {} } end
-ResetSession()
-ns.OnSessionReset(ResetSession)
+local function UseSession(s)
+  s.inc, s.exp, s.bySrc = s.inc or 0, s.exp or 0, s.bySrc or {}
+  session = s
+end
+UseSession({})  -- until login
+ns.OnSession(UseSession)
 
 local function AddTo(bySrc, s, inc, exp)
   local t = bySrc[s]
@@ -174,6 +178,14 @@ local function TakeFlag(delta)
   return first and table.remove(flags, first)
 end
 
+-- Forget the oldest waiting flag of one source (its money was filed another way).
+local function DropFlag(source)
+  DropExpiredFlags()
+  for i, f in ipairs(flags) do
+    if f.source == source then table.remove(flags, i); return end
+  end
+end
+
 local function Active(ctx)
   return open[ctx] or (closedAt[ctx] and GetTime() - closedAt[ctx] < ns.CONTEXT_GRACE)
 end
@@ -302,10 +314,13 @@ end
 
 -- Sale details from an AH sale mail, or nil.
 -- GetInboxInvoiceInfo: type, item, buyer, bid, buyout, deposit, consignment (the AH cut), ..., count
+-- Unverified on WoW: Forever: modern docs put count 10th and a boolean 11th. Until
+-- that is checked in game, anything but a number reads as "count unknown".
 function L.Invoice(index)
   if not GetInboxInvoiceInfo then return nil end
   local invoiceType, itemName, _, bid, _, deposit, consignment, _, _, _, count = GetInboxInvoiceInfo(index)
   if invoiceType ~= "seller" then return nil end
+  if type(count) ~= "number" then count = nil end
   return { name = itemName, sale = ns.Trade.ItemIDByName(itemName), n = count,
     net = (bid or 0) - (consignment or 0), deposit = deposit or 0 }
 end
@@ -458,6 +473,9 @@ ns.On("PLAYER_MONEY", function()
   if activity and delta > 0 and ns.Gathering.ClaimMoney(delta) then
     ns.Gathering.AddMoney(delta)
     L.Record(activity, delta)
+    -- If the "You loot" line came first, it left a "loot" flag for this money. It is
+    -- filed under the activity now, so drop the flag, or it labels the next gain.
+    DropFlag("loot")
   else
     local source, item, qty, data = Classify(delta)
     if source == "ah_sale" and data then

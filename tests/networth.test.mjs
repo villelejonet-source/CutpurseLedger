@@ -51,3 +51,37 @@ test("net worth: an item the AH pays less for than a vendor counts at the vendor
   run(`ITEMS[2318].sell = 1200`);
   assert.equal(get("ns.Advisor.UnitWorth(2318)"), 1200);
 });
+
+// The window redraws every 10 s: plan and net worth are reused until data changes.
+test("net worth and the plan are reused until data changes, prices change, or a minute passes", () => {
+  const { run, get } = luaVM({ files: FILES, before: SETUP });
+  run(`${VANISH_BAGS}; ns.Refresh()
+       W1, P1 = ns.Advisor.NetWorth(), ns.Advisor.InventoryPlan()
+       ns.Redraw(); ADVANCE(1)`);                      // the ticker: nothing changed
+  assert.equal(get("ns.Advisor.NetWorth() == W1"), true);
+  assert.equal(get("ns.Advisor.InventoryPlan() == P1"), true);
+  run(`ns.db.inv.bags[2318] = 20; ns.Refresh()`);     // a bag scan
+  assert.equal(get("ns.Advisor.NetWorth() == W1"), false);
+  assert.equal(get("ns.Advisor.NetWorth().items"), 20 * 854 + 65 + 120 + 18040);
+  run(`W2 = ns.Advisor.NetWorth(); ns.Prices.ClearCache()`);  // new prices or another house
+  assert.equal(get("ns.Advisor.NetWorth() == W2"), false);
+  run(`W3 = ns.Advisor.NetWorth(); NOW = NOW + 61`);
+  assert.equal(get("ns.Advisor.NetWorth() == W3"), false);
+});
+
+// Owned counts are added up once and each item is planned once per house: the
+// values are what UnitWorth gives with this AH's total (as before), for less work.
+test("net worth: each item is planned once per house, with the same values", () => {
+  const { run, get } = luaVM({ files: FILES, before: SETUP + `
+    LootLedgerAccountDB.chars["-Alt2"] = { name = "Alt2", realm = "", faction = "Horde", inv = { bags = { [2318] = 5 } } }` });
+  run(`${VANISH_BAGS}; ns.Refresh()
+       CALLS = 0
+       PLAN = ns.Advisor.PostPlan
+       ns.Advisor.PostPlan = function(...) CALLS = CALLS + 1; return PLAN(...) end
+       W = ns.Advisor.NetWorth()`);
+  assert.equal(get("CALLS"), 2, "Light Leather once at each house");
+  run(`ns.Advisor.PostPlan = PLAN`);
+  const horde = get("ns.Advisor.UnitWorth(2318, 113)");     // 15 owned on this AH
+  const alliance = get("ns.Advisor.UnitWorth(2318, 114)");
+  assert.equal(get("W.items"), horde * 15 + 65 + 120 + alliance * 10);
+});

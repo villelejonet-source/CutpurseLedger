@@ -29,7 +29,7 @@ local function RenderSummary(period)
 
   local tiles = { { label = "Total value", value = ns.Money(total) } }
   if period == "session" then
-    local elapsed = GetTime() - ns.sessionStart
+    local elapsed = ns.SessionSeconds()
     tiles[2] = { label = "Per hour", value = elapsed >= 60 and ns.Money(total * 3600 / elapsed) or "--", color = C.green }
   end
   tiles[#tiles + 1] = { label = "Loot windows", value = tostring(tries), color = C.blue }

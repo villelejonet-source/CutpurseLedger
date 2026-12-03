@@ -175,4 +175,29 @@ end)
 ns.On("BANKFRAME_OPENED", function() bankOpen = true; I.ScanBank() end)
 ns.On("BANKFRAME_CLOSED", function() bankOpen = false end)
 ns.On("PLAYERBANKSLOTS_CHANGED", function() if bankOpen then I.ScanBank() end end)
-ns.On("MAIL_INBOX_UPDATE", function() if ns.db then I.ScanMail() end end)
+-- Mail: MAIL_INBOX_UPDATE fires many times while you take mail, and now and then
+-- with the mailbox shut (when the inbox can't be read, and a scan would wipe the
+-- saved counts). Scan only while the mailbox is open, at most once per
+-- MAIL_SCAN_GAP: the first update scans at once, later ones within the gap queue
+-- one scan at its end. Closing the mailbox runs a queued scan right away, so mail
+-- taken in the last moments isn't counted in both mail and bags.
+I.MAIL_SCAN_GAP = 0.5
+local mailScannedAt, mailQueued = nil, false
+local function ScanMailNow()
+  mailQueued = false
+  mailScannedAt = GetTime()
+  I.ScanMail()
+end
+ns.On("MAIL_INBOX_UPDATE", function()
+  if not (ns.db and ns.Ledger.IsOpen("mail")) or mailQueued then return end
+  local wait = mailScannedAt and mailScannedAt + I.MAIL_SCAN_GAP - GetTime() or 0
+  if wait <= 0 then ScanMailNow() return end
+  mailQueued = true
+  C_Timer.After(wait, function()
+    if not mailQueued then return end  -- closing the mailbox already scanned
+    if ns.Ledger.IsOpen("mail") then ScanMailNow() else mailQueued = false end
+  end)
+end)
+ns.On("MAIL_CLOSED", function()
+  if mailQueued and ns.db then ScanMailNow() end
+end)

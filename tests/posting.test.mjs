@@ -198,6 +198,69 @@ test("vendor guard agrees with the advice: vendoring a Vendor item is quiet, a L
   assert.equal(listed.popups, 1);
 });
 
+// A popup that behaves like the game's: one LOOTLEDGER_BUYBACK at a time, OnHide
+// runs when it closes. SHOWN = the open popup's data (nil when none), SEEN = every
+// popup shown, BOUGHT = indexes passed to BuybackItem. ANSWER(true|false) clicks a button.
+const POPUP = `
+  SHOWN, SEEN, BOUGHT = nil, {}, {}
+  StaticPopup_Show = function(which, text, _, data)
+    SHOWN = data; SEEN[#SEEN + 1] = data
+    return {}
+  end
+  StaticPopup_Hide = function(which)
+    if not SHOWN then return end
+    SHOWN = nil
+    StaticPopupDialogs[which].OnHide()
+  end
+  function ANSWER(accept)
+    local d = StaticPopupDialogs.LOOTLEDGER_BUYBACK
+    if accept then d.OnAccept(nil, SHOWN) end
+    StaticPopup_Hide("LOOTLEDGER_BUYBACK")
+  end
+  BuybackItem = function(i) BOUGHT[#BOUGHT + 1] = i end
+`;
+const SELL = (qty) => `BUYBACK[#BUYBACK + 1] = { id = ${ID}, qty = ${qty}, price = ${qty} * ITEMS[${ID}].sell }`;
+function guard() {
+  const v = vm({ sales: "200,240,50", queue: 29, before: MERCHANT + POPUP, files: [...FILES, "VendorGuard.lua"] });
+  v.run(`FIRE("MERCHANT_SHOW")`);
+  return v;
+}
+
+test("vendor guard: two quick sales get one popup each, one after the other, and buy back the right stack", () => {
+  const { run, get } = guard();
+  run(`${SELL(5)}; FIRE("MERCHANT_UPDATE"); ${SELL(3)}; FIRE("MERCHANT_UPDATE")`);
+  assert.equal(get("#SEEN"), 1);
+  assert.equal(get("SHOWN.qty"), 5);
+  // Buying back the 5-stack takes entry 1, although entry 2 (the 3-stack) has the same link.
+  run(`ANSWER(true)`);
+  assert.equal(get("BOUGHT[1]"), 1);
+  assert.equal(get("SHOWN"), null); // the next one waits for the popup to finish closing
+  run(`ADVANCE(0)`);
+  assert.equal(get("SHOWN.qty"), 3);
+  run(`ANSWER(true)`);
+  assert.equal(get("BOUGHT[2]"), 2);
+  run(`ADVANCE(1)`);
+  assert.equal(get("#SEEN"), 2);
+});
+
+test("vendor guard: a stack that is gone from the list isn't swapped for another size", () => {
+  const { run, get } = guard();
+  run(`${SELL(5)}; FIRE("MERCHANT_UPDATE")`);
+  run(`BUYBACK[1].qty = 4; ANSWER(true)`); // the 5-stack is no longer there
+  assert.equal(get("#BOUGHT"), 0);
+});
+
+test("vendor guard: closing the vendor closes the popup and drops waiting offers", () => {
+  const { run, get } = guard();
+  run(`${SELL(5)}; FIRE("MERCHANT_UPDATE"); ${SELL(3)}; FIRE("MERCHANT_UPDATE")`);
+  run(`FIRE("MERCHANT_CLOSED"); ADVANCE(1)`);
+  assert.equal(get("SHOWN"), null);
+  assert.equal(get("#SEEN"), 1);
+  // Next visit starts clean: a new sale shows straight away.
+  run(`FIRE("MERCHANT_SHOW"); ${SELL(2)}; FIRE("MERCHANT_UPDATE")`);
+  assert.equal(get("SHOWN.qty"), 2);
+});
+
 // ---------------------------------------------------------------------------
 // Tooltip: one advice line carries the price; no new rows
 // ---------------------------------------------------------------------------
@@ -321,5 +384,5 @@ test("Market tab: day by day shows each of the last 7 days against the day befor
     end
     OUT = table.concat(OUT, ", ")`);
   assert.equal(get("OUT"), "Mon +10.0%, Tue -10.0%, Wed -, Thu -, Fri +20.0%, Sat -25.0%, Sun +1.0%");
-  assert.equal(get("WEEKBARS"), 0, "no weekday bars until the pattern is reliable");
+  assert.equal(get("WEEKBARS"), 0, "no weekday bars while the feed has measured no weekday");
 });

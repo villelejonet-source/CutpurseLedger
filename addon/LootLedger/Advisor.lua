@@ -560,9 +560,23 @@ function A.ScoreText()
   return #parts > 0 and ("Advice, last " .. TRACK_DAYS .. " days: " .. table.concat(parts, "; ")) or nil
 end
 
+-- InventoryPlan and NetWorth walk every owned item, and the open window redraws
+-- every 10 s. Reuse the last result until saved data changes (ns.dataVersion, see
+-- Core) or it is REUSE_SECONDS old: hold deadlines and the day move with time alone.
+-- The result is shared, so callers only read it.
+local REUSE_SECONDS = 60
+local reused = {}  -- name -> { v = dataVersion, at = time(), value }
+local function Reuse(name, build)
+  local c, now = reused[name], time()
+  if c and c.v == ns.dataVersion and now - c.at < REUSE_SECONDS then return c.value end
+  local value = build()
+  reused[name] = { v = ns.dataVersion, at = now, value = value }
+  return value
+end
+
 -- Decisions for everything owned on this realm, sorted by total value.
 -- Each entry: { id, name, qty, decision, total }
-function A.InventoryPlan()
+local function BuildPlan()
   local list, house, asOf, day = {}, ns.Prices.House(), nil, nil
   for id, owned in pairs(ns.Inventory.AllItems()) do
     local d = A.Decide(id, owned.total)
@@ -582,6 +596,7 @@ function A.InventoryPlan()
   end)
   return list
 end
+function A.InventoryPlan() return Reuse("plan", BuildPlan) end
 
 ---------------------------------------------------------------------------
 -- Net worth: gold on every character of the account, plus what their items
@@ -591,26 +606,38 @@ end
 -- relisted until it sells (the same value as the advice's), or the vendor price
 -- if that pays more. Soulbound and junk: vendor price. No AH price known: vendor
 -- price, and `unpriced` is true (it may be worth more).
-function A.UnitWorth(id, house)
+-- qty: how many you'd post (default: what your characters on this AH own).
+function A.UnitWorth(id, house, qty)
   local p = ns.Prices.Get(id, house)
   local vendor = p.vendor or 0
   local item = ns.acc and ns.acc.items and ns.acc.items[id] or {}
   if item.bound or Quality(id) == 0 then return vendor, false end
   if not p.hasAH then return vendor, true end
-  return Worth(A.PostPlan(id, p, math.max(1, (ns.Inventory.Total(id))), house), vendor), false
+  return Worth(A.PostPlan(id, p, math.max(1, qty or (ns.Inventory.Total(id))), house), vendor), false
 end
 
 -- { gold, items, total, unpriced (item stacks without an AH price),
 --   chars = { { name, label, faction, gold, items, total, house } } (richest first) }
-function A.NetWorth()
+-- Owned counts are added up once (not per item per character), and each item is
+-- valued once per house: characters on one house that own the same item share it.
+local function BuildNetWorth()
   local out = { gold = 0, items = 0, total = 0, unpriced = 0, chars = {} }
+  local owned = ns.Inventory.AllItems()
+  local byHouse = {}  -- house -> id -> { unit, unpriced }
   for _, ch in pairs(ns.acc.chars or {}) do
     local gold = ch == ns.db and GetMoney() or (ch.gold or 0)
     local house = ns.Prices.HouseFor(ch)
+    local units = byHouse[house or "none"]
+    if not units then units = {}; byHouse[house or "none"] = units end
     local items = 0
     for _, place in ipairs(ns.Inventory.PLACES) do
       for id, n in pairs(ch.inv and ch.inv[place] or {}) do
-        local unit, unpriced = A.UnitWorth(id, house)
+        local u = units[id]
+        if not u then
+          u = { A.UnitWorth(id, house, owned[id] and owned[id].total or 0) }
+          units[id] = u
+        end
+        local unit, unpriced = u[1], u[2]
         items = items + unit * n
         if unpriced then out.unpriced = out.unpriced + 1 end
       end
@@ -623,6 +650,7 @@ function A.NetWorth()
   table.sort(out.chars, function(x, y) return x.total > y.total end)
   return out
 end
+function A.NetWorth() return Reuse("worth", BuildNetWorth) end
 
 function A.Tag(action)
   local a = A.ACTIONS[action]

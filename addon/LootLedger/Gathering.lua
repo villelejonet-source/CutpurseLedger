@@ -34,14 +34,19 @@ G.ACTIVITIES = {
 G.BY_KEY = {}
 for _, a in ipairs(G.ACTIVITIES) do G.BY_KEY[a.key] = a end
 
-G.session = {}
-local function ResetSession()
+-- This session's totals per activity: G.session = ns.db.session.acts (see Core).
+local function UseSession(s)
+  s.acts = s.acts or {}
   for _, a in ipairs(G.ACTIVITIES) do
-    G.session[a.key] = { copper = 0, value = 0, count = 0, empty = 0, items = {}, lootV = {}, lootN = {} }
+    local t = s.acts[a.key] or {}
+    t.copper, t.value, t.count, t.empty = t.copper or 0, t.value or 0, t.count or 0, t.empty or 0
+    t.items, t.lootV, t.lootN = t.items or {}, t.lootV or {}, t.lootN or {}
+    s.acts[a.key] = t
   end
+  G.session = s.acts
 end
-ResetSession()
-ns.OnSessionReset(ResetSession)
+UseSession({})  -- until login
+ns.OnSession(UseSession)
 
 local spellToActivity = {}   -- spell name -> activity
 local spellIDToActivity = {} -- spell ID -> activity (doesn't depend on the client language)
@@ -111,7 +116,7 @@ function G.Day(b)
 end
 
 function G.PerHour(key)
-  local elapsed = GetTime() - ns.sessionStart
+  local elapsed = ns.SessionSeconds()
   if elapsed < 60 then return nil end
   return math.floor(G.Value(G.session[key]) * 3600 / elapsed)
 end

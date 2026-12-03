@@ -32,6 +32,75 @@ local LABEL = {
   month = function(k) return date("%b %Y", DateTime(k)) end,
 }
 
+-- The weekly pattern and the time of week before they are proven. The feed measures
+-- each day (hour) against the 7 days centred on it (poller/analysis.mjs weekdayProfile,
+-- poller/weekhours.mjs hourProfile), so the first and the newest 3 (3.5) days wait,
+-- and a pattern is judged once every weekday (3 in 4 hours) is measured in 2 different
+-- weeks. Until then the tab shows an early look, which the advice never uses.
+-- For the hours that is this many days after the first hour recorded, when no run is missed:
+local WEEKHOUR_JUDGED_AFTER = 19.5 -- 3.5 waiting + 12.25 (3 in 4 hours measured twice) + 3.5 waiting, rounded up
+local JUDGED_LOOKAHEAD = 40        -- days ahead to look for the day a weekly pattern is first judged
+-- The numbers are each against the average of what is measured so far, so one bar
+-- alone is always 0 and two only mirror each other: bars need a few to compare.
+local EARLY_WEEKDAYS = 3           -- weekday bars from 3 measured weekdays
+local EARLY_DAYS = 2               -- time-of-week bars from 2 days...
+local EARLY_DAY_HOURS = 12         -- ...that each have half their hours measured
+local GREY = { 0.55, 0.55, 0.6, 1 }
+
+-- When the feed can first judge an item's weekly pattern, if it has a price every day
+-- from now on: the rule of weekdayProfile in poller/analysis.mjs. A day is measured
+-- once it and the 3 days either side of it have prices, and every weekday must be
+-- measured in 2 different weeks (Monday to Sunday). values/labels: h.daily, oldest
+-- first, false = no listings that day. Returns a time, or nil when it can't tell
+-- (no labels, or the days shown already hold 2 weeks of every weekday).
+local function WeekdayJudgedAt(values, labels)
+  local n = #values
+  if n == 0 or not (labels[1] and labels[n]) then return nil end
+  local first = (date("*t", DateTime(labels[1])).wday + 5) % 7  -- weekday of day 1, 0 = Monday
+  local seen, done = {}, 0  -- seen[weekday] = { [week] = true, n = weeks }
+  for i = 4, n + JUDGED_LOOKAHEAD do
+    local measured = true
+    for j = i - 3, i + 3 do
+      if j <= n and not values[j] then measured = false; break end
+    end
+    if measured then
+      local wd, week = (first + i - 1) % 7, math.floor((first + i - 1) / 7)
+      local s = seen[wd]
+      if not s then s = { n = 0 }; seen[wd] = s end
+      if not s[week] then
+        s[week], s.n = true, s.n + 1
+        if s.n == 2 then done = done + 1 end
+      end
+      if done == 7 then
+        if i + 3 <= n then return nil end
+        return DateTime(labels[n]) + (i + 3 - n) * 86400
+      end
+    end
+  end
+  return nil
+end
+
+-- " First judged around 12 Dec, ..." or "" when that day isn't known or has passed.
+-- what: "every weekday has" / "most hours have"
+local function JudgedAround(at, what)
+  if not at or at <= time() then return "" end
+  return (" First judged around %s, when %s been measured in 2 different weeks. It gets steadier every week after that."):format(ns.ShortDate(at), what)
+end
+
+-- One bar per day from the hour-of-week numbers: the average of the day's measured
+-- hours, for days with at least minHours of them. Returns the bars and how many have a value.
+local function DayBars(pct, minHours)
+  local bars, shown = {}, 0
+  for d = 1, 7 do
+    local sum, n = 0, 0
+    for hh = 0, 23 do local v = pct[(d - 1) * 24 + hh]; if v then sum, n = sum + v, n + 1 end end
+    local v = n >= minHours and sum / n or nil
+    if v then shown = shown + 1 end
+    bars[d] = { label = P.DAY_SHORT[d], value = v, text = v and Pct(v, true) or nil, color = GREY }
+  end
+  return bars, shown
+end
+
 local function ItemName(id)
   local name, _, quality = ns.ItemInfo(id)
   local it = ns.acc.items and ns.acc.items[id]
@@ -198,13 +267,16 @@ local function Render(view)
 
   -- Weekly pattern: only once it has held for 2+ weeks (single days are mostly noise).
   local wk = P.WeekdayAdvice(h)
+  local measured = 0  -- weekdays the feed has a number for
+  for i = 1, 7 do if h.weekday[i] then measured = measured + 1 end end
   rows[#rows + 1] = { kind = "section", text = "Weekly pattern",
-    right = T.Color(h.weeks .. (h.weeks == 1 and " week" or " weeks") .. " of data", C.muted) }
+    right = T.Color(h.weeks == 0 and (measured .. " of 7 weekdays measured")
+      or (h.weeks .. (h.weeks == 1 and " week" or " weeks") .. " of data"), C.muted) }
   if wk then
     local bars = {}
     for i = 1, 7 do
       local v = h.weekday[i]
-      local color = { 0.55, 0.55, 0.6, 1 }
+      local color = GREY
       for _, b in ipairs(wk.best) do if b == i then color = C.green end end
       for _, w in ipairs(wk.worst) do if w == i then color = C.red end end
       bars[i] = { label = P.DAY_SHORT[i], value = v or nil, text = v and Pct(v, true) or nil, color = color }
@@ -229,8 +301,22 @@ local function Render(view)
         :format(P.DayList(wk.best, true), Pct(wk.spread)) }
     end
   elseif h.weeks < 2 then
-    rows[#rows + 1] = { kind = "note", text = ("No weekly pattern yet: needs at least 2 full weeks of prices (has %d). Prices are collected every hour, so this fills in by itself.")
-      :format(h.weeks) }
+    -- Early look: what is measured so far, in grey. The advice doesn't use it
+    -- (P.WeekdayAdvice is nil until the pattern is reliable).
+    local judged = JudgedAround(WeekdayJudgedAt(h.daily.values, h.daily.labels), "every weekday has")
+    if measured >= EARLY_WEEKDAYS then
+      local bars = {}
+      for i = 1, 7 do
+        local v = h.weekday[i]
+        bars[i] = { label = P.DAY_SHORT[i], value = v or nil, text = v and Pct(v, true) or nil, color = GREY }
+      end
+      rows[#rows + 1] = { kind = "bars", bars = bars, height = 120 }
+      rows[#rows + 1] = { kind = "note", text = ("Early look: %d of 7 weekdays measured, each against the other days measured so far. Too few days to tell a weekly pattern from chance, so the advice doesn't use it yet.%s")
+        :format(measured, judged) }
+    else
+      rows[#rows + 1] = { kind = "note", text = ("No weekly pattern yet. A day is measured once it and the 3 days before and after it all have a price. Bars show from %d measured weekdays.%s")
+        :format(EARLY_WEEKDAYS, judged) }
+    end
   else
     rows[#rows + 1] = { kind = "note", text = "No reliable weekly pattern: the weekday differences are within normal day-to-day noise, or they change from week to week. Sell whenever the advice above says so." }
   end
@@ -276,31 +362,40 @@ end
 function TimeOfWeekRows(rows)
   local wh = P.WeekHours()
   if not wh then return end
+  local measured = 0  -- hours of the week the feed has a number for
+  for b = 0, 167 do if wh.pct[b] then measured = measured + 1 end end
+  local early = not wh.reliable and wh.weeks < 2
   rows[#rows + 1] = { kind = "section", text = "Time of week (whole auction house)",
-    right = T.Color(wh.weeks .. (wh.weeks == 1 and " week" or " weeks") .. " of data", C.muted) }
+    right = T.Color((early and measured < 168) and (measured .. " of 168 hours measured")
+      or (wh.weeks .. (wh.weeks == 1 and " week" or " weeks") .. " of data"), C.muted) }
   if wh.reliable then
     local function Window(b)
       local at = P.NextHourOfWeek((b - 1) % 168)
       return P.WhenText(at) .. "-" .. date("%H:00", at + 3 * 3600)
     end
     -- One bar per day: that day's average across its hours.
-    local bars = {}
-    for d = 1, 7 do
-      local sum, n = 0, 0
-      for hh = 0, 23 do local v = wh.pct[(d - 1) * 24 + hh]; if v then sum, n = sum + v, n + 1 end end
-      local v = n > 0 and sum / n or nil
-      bars[d] = { label = P.DAY_SHORT[d], value = v, text = v and Pct(v, true) or nil, color = { 0.55, 0.55, 0.6, 1 } }
-    end
-    rows[#rows + 1] = { kind = "bars", bars = bars, height = 90 }
+    rows[#rows + 1] = { kind = "bars", bars = (DayBars(wh.pct, 1)), height = 90 }
     rows[#rows + 1] = { kind = "row", badge = { text = "Sell", color = C.green }, label = "Highest: " .. Window(wh.best),
       note = "items list " .. Pct(wh.pct[wh.best]) .. " vs the week", value = "" }
     rows[#rows + 1] = { kind = "row", badge = { text = "Buy", color = C.blue }, label = "Lowest: " .. Window(wh.worst),
       note = "items list " .. Pct(wh.pct[wh.worst]) .. " vs the week", value = "" }
     rows[#rows + 1] = { kind = "note", text = "Your clock. Items with their own weekly pattern follow theirs; the rest use this when the advice says when to list." }
-  else
+  elseif early then
+    -- Early look: a bar for each day with half its hours measured, in grey. The
+    -- advice doesn't use it (Advisor.Timing wants wh.reliable).
+    local bars, shown = DayBars(wh.pct, EARLY_DAY_HOURS)
+    local look = shown >= EARLY_DAYS
+    if look then rows[#rows + 1] = { kind = "bars", bars = bars, height = 90 } end
     local since = wh.since and (" since " .. ns.ShortDate(wh.since)) or ""
-    rows[#rows + 1] = { kind = "note", text = ("Collecting%s: the house's prices are recorded every hour. Needs 2 full weeks to tell whether some hours of the week (say Friday evening) are dearer than others, and how much.")
-      :format(since) }
+    local progress = measured < 168
+      and ("%d of the week's 168 hours measured so far (each needs 3.5 days of prices before and after it)"):format(measured)
+      or "every hour of the week measured, but not enough of them twice yet"
+    rows[#rows + 1] = { kind = "note", text = ("%s%s: %s.%s One week can't show whether a dear hour (say Friday evening) comes back, so the advice doesn't use it yet.%s")
+      :format(look and "Early look, collecting" or "Collecting", since, progress,
+        look and " The bars compare the days measured so far with each other." or "",
+        JudgedAround(wh.since and wh.since + WEEKHOUR_JUDGED_AFTER * 86400, "most hours have")) }
+  else
+    rows[#rows + 1] = { kind = "note", text = "No clear time-of-week pattern: the differences between hours are within normal noise, or they change from week to week. It is checked again every hour." }
   end
 end
 

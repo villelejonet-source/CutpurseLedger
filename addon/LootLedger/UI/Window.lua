@@ -756,7 +756,7 @@ dropdown:SetScript("OnClick", function()
       currentChoices.set(e.key)
       menu:Hide()
       scroll:SetVerticalScroll(0)
-      ns.Refresh()
+      ns.RefreshNow()
     end)
     b:Show()
   end
@@ -774,7 +774,7 @@ local function Build()
     mainTab = key
     menu:Hide()
     scroll:SetVerticalScroll(0)
-    ns.Refresh()
+    ns.RefreshNow()
   end)
   Place(mainButtons, TABS_Y, true)
   for _, tab in ipairs(tabs) do
@@ -784,7 +784,7 @@ local function Build()
         selectedSub[tab.key] = key
         menu:Hide()
         scroll:SetVerticalScroll(0)
-        ns.Refresh()
+        ns.RefreshNow()
       end)
     end
   end
@@ -855,13 +855,13 @@ ns.OnRefresh(function()
   Draw(tab.render(selectedSub[mainTab], ns.ui.period, currentChoices and currentChoices.get()))
 end)
 
-win:SetScript("OnShow", function() ns.Refresh() end)
+win:SetScript("OnShow", function() ns.RefreshNow() end)
 
 -- Open a tab (and optionally a subtab). With no arguments, toggle the window.
+-- Draws once: showing the window draws it (OnShow); an open window is redrawn.
 function ns.OpenTab(tabKey, subKey)
   if not tabKey and win:IsShown() then win:Hide(); return end
   if tabKey and tabByKey[tabKey] then mainTab = tabKey end
   if subKey then selectedSub[mainTab] = subKey end
-  win:Show()
-  ns.Refresh()
+  if win:IsShown() then ns.RefreshNow() else win:Show() end
 end

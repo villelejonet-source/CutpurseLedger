@@ -48,7 +48,7 @@ function vm() {
         Status = function() return { source = "blizzard" } end,
       },
       Advisor = { SETTINGS = { ahCut = 0.05 } },
-      On = function() end, OnInit = function() end, OnSessionReset = function() end,
+      On = function() end, OnInit = function() end, OnSession = function() end,
       DayKey = function(off) return os.date("!%Y-%m-%d", NOW - (off or 0) * 86400) end,
       PeriodDays = function(p) return ({ today = 1, week = 7, month = 30 })[p] end,
       SellPrice = function() return 0 end, SpellName = function() return nil end,
