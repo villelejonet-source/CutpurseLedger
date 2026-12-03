@@ -11,6 +11,41 @@ push a tag `vX.Y.Z`. The Release workflow builds the zip from that tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Auction house setting from before 3.9:** it is now moved once, only to
+  characters of that house's faction, and then removed. New characters and
+  characters on the other faction no longer get it, and `/cl house auto` now
+  stays on automatic detection after a relog. Characters on the other faction
+  that got it by mistake go back to automatic detection.
+- **Window redrawing twice a second** while a Market list showed an item the
+  game can't load. Such items are now asked for a few times at most.
+- **Gold labelled as mob loot by mistake:** after pickpocketing or gathering
+  coins, a quest reward or mail money in the next few seconds could be logged
+  as mob loot.
+- **One error no longer breaks other features:** an error in one part of the
+  addon is reported once and the rest keeps working, and a bad line in the
+  price data no longer breaks item tooltips.
+- **AH sale mails** with an unexpected item count no longer cause an error;
+  the sale still counts towards your income.
+- **"Buy it back?" popup:** it now closes when you leave the vendor. Selling
+  several items quickly shows one popup per item, one after the other, instead
+  of only the last. "Buy back" now picks the stack you sold, not another stack
+  of the same item.
+- **Less work while looting or taking mail:** the window and the TODAY box now
+  redraw once after a burst of changes instead of after every single one. Home
+  and Sell no longer work out every item's advice again every 10 seconds when
+  nothing changed.
+- **Session survives `/reload`:** "This session" and the per-hour numbers no
+  longer start over when you reload the interface, including with the
+  "Reload for newer prices" button. Logging in still starts a new session.
+- **Mail counts:** items in the mailbox are only recounted while the mailbox is
+  open, so the saved mail counts (used in net worth and the Sell tab) can no
+  longer be wiped away from a mailbox. Taking a lot of mail also causes less
+  work.
+- **Net worth is quicker** to work out with many characters and items. The
+  numbers are the same.
+
 ## [3.16.0] - 2026-12-01
 
 First version recorded in this changelog. It sums up what the addon does at

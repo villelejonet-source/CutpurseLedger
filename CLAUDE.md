@@ -38,7 +38,7 @@ Every file starts with `local ADDON, ns = ...` and adds one module table to the 
 
 | # | File | Module | Responsibility |
 |---|---|---|---|
-| 1 | `Core.lua` | `ns.*` helpers | Constants (`ns.GRACE_SECONDS`, `ns.RECENT_MAX`, ...), money and text formatting, item info wrappers (`ns.ItemInfo`, `ns.ItemDetails`, `ns.SellPrice`), day keys and periods, `ns.MakeMovable`/`RestorePosition`, the **event bus** (`ns.On`), init steps (`ns.OnInit`), refreshers (`ns.OnRefresh`/`ns.Refresh`), session reset (`ns.OnSessionReset`/`ns.ResetSession`), and `PLAYER_LOGIN` startup and saved-variable setup |
+| 1 | `Core.lua` | `ns.*` helpers | Constants (`ns.GRACE_SECONDS`, `ns.RECENT_MAX`, ...), money and text formatting, item info wrappers (`ns.ItemInfo`, `ns.ItemDetails`, `ns.SellPrice`), day keys and periods, `ns.MakeMovable`/`RestorePosition`, the **event bus** (`ns.On`), init steps (`ns.OnInit`), refreshers (`ns.OnRefresh`/`ns.Refresh`), the saved session (`ns.OnSession`/`ns.ResetSession`/`ns.SessionSeconds`), and `PLAYER_LOGIN` startup and saved-variable setup |
 | 2 | `Gathering.lua` | `ns.Gathering` | Gathering and pickpocket activities. Works out which loot belongs to a cast: UNIT_SPELLCAST_SUCCEEDED → loot window → grace period, with fishing's 32 s wait, group shared-coin exclusion and loot-slot filtering. Stores per-activity buckets and values loot. Also imports from PickpocketTracker. |
 | 3 | `Trade.lua` | `ns.Trade` | Per-item trade record shared by characters on one realm+faction: sales, posts, returns, vendor sales, purchases. Works out your realized net price (`Realized`, `UnitValue`, `LossRate`), `Results` for the Market tab, `Credit` (splits sales over gatherers), `SameAH` |
 | 4 | `Ledger.lua` | `ns.Ledger` | The gold log. Classifies each `PLAYER_MONEY` delta from (a) queued action **flags** set by hooks, (b) which window is open or just closed, (c) vendor sell/buy queues. Records into day totals and the `recent` list. Feeds `ns.Trade` from AH/mail/vendor actions. Handles returned-auction mail. |
@@ -73,9 +73,16 @@ Files read other modules either at load time or at runtime. **Load-time dependen
 
 ### How modules communicate
 
-- **Event bus:** `ns.On(event, fn)` adds a handler on one shared frame. It registers the event once, inside a `pcall`, so events the client lacks are skipped. Handlers run in registration order, which is .toc order. They are **not** wrapped in `pcall`, so an error in one stops the later handlers for that event.
+- **Event bus:** `ns.On(event, fn)` adds a handler on one shared frame. It registers the event once, inside a `pcall`, so events the client lacks are skipped. Handlers run in registration order, which is .toc order. Each runs through `xpcall(fn, ns.ReportError, ...)`: an error goes to the game's error handler (`geterrorhandler()`, so the Lua error window or BugSack) and the later handlers still run. The item tooltip post-call is protected the same way.
 - **Init:** `ns.OnInit(fn)` steps run in .toc order inside `PLAYER_LOGIN`, after `ns.acc`/`ns.db`/`ns.ui` exist.
-- **Refresh:** data changes call `ns.Refresh()`, which runs every `ns.OnRefresh` refresher: the window (only while shown) and the box (only while shown). A 10 s `C_Timer.NewTicker` also calls it. `GET_ITEM_INFO_RECEIVED` for items asked for through `ns.ItemDetails` schedules one refresh 0.5 s later.
+- **Refresh:** refreshers registered with `ns.OnRefresh` are the window (only while shown) and the box (only while shown).
+  - `ns.Refresh()` means "data changed". It raises `ns.dataVersion` and schedules one redraw `ns.REFRESH_DELAY` (0.1 s) later, so a burst of events costs one redraw.
+  - `ns.RefreshNow()` redraws at once. It's used for window `OnShow`, tab/subtab/dropdown clicks and the first draw at login. `ns.OpenTab` draws once (through `OnShow`, or `RefreshNow` if the window is already open).
+  - `ns.Redraw()` schedules a redraw without a data change. The 10 s `C_Timer.NewTicker` uses it.
+  - `ns.DataChanged()` only raises `ns.dataVersion`. `Prices.ClearCache` calls it.
+  - `Advisor.InventoryPlan()` and `NetWorth()` reuse their last result (a shared table: read it, don't change it) until `ns.dataVersion` moves or it is 60 s old (`REUSE_SECONDS`). Code that changes saved data those two read must call `ns.Refresh()` or `ns.DataChanged()`.
+- **Session:** "since you logged in", saved in `ns.db.session` so a `/reload` (or the Reload button) keeps it. `PLAYER_LOGIN` loads the saved one, and the first `PLAYER_ENTERING_WORLD` after login starts a new one unless `isReloadingUi` is true. Later ones (zoning) change nothing. `ns.OnSession(fn)` steps (Ledger, Gathering) get the session table, both a new one and a loaded one, fill in what is missing and point their module at it. Durations use `time()` (`ns.SessionSeconds()`), not `GetTime()`.
+- **Item info:** `GET_ITEM_INFO_RECEIVED` for items asked for through `ns.ItemDetails` schedules one refresh 0.5 s later. Each item is requested at most 3 times per session, and never again once the server answers `success == false`, so an item that never loads can't cause a redraw loop.
 - **Direct calls** between modules through `ns.<Module>`. Optional modules are guarded, e.g. `ns.Quests and ns.Quests.Level(id)`.
 - **Tabs** register themselves with `ns.RegisterTab({ key, label, order, subtabs?, periods?, choices?, render })`. `render` returns a list of row specs (`title`, `tiles`, `section`, `row`, `note`, `cards`, `chart`, `bars`, `space`). See the header comment in `UI/Window.lua`. Rows with `itemID` show the item tooltip on hover and open the Market tab on click.
 
@@ -91,8 +98,8 @@ Every event goes through `ns.On` (one hidden frame in Core.lua).
 | Event | File: what it does |
 |---|---|
 | `PLAYER_LOGIN` | Core: set up saved variables, run init steps, first refresh, start the 10 s ticker |
-| `PLAYER_ENTERING_WORLD` | Quests: build the Questie index after 8 s |
-| `GET_ITEM_INFO_RECEIVED` | Core: debounced refresh for items requested by `ns.ItemDetails` |
+| `PLAYER_ENTERING_WORLD` | Core (first one after login only): keep the saved session on a `/reload`, else start a new one. Quests: build the Questie index after 8 s |
+| `GET_ITEM_INFO_RECEIVED` | Core: debounced refresh for items requested by `ns.ItemDetails`; `success == false` stops further requests for that item |
 | `PLAYER_MONEY` | Ledger: classify and record the delta, feed Trade/Gathering |
 | `CHAT_MSG_MONEY` | Gathering (first): shared-loot coins are taken back or kept out. Ledger (second): relabel "other" as loot, or set a `loot` flag. |
 | `CHAT_MSG_LOOT` | Gathering: credit items looted during an activity |
@@ -101,11 +108,12 @@ Every event goes through `ns.On` (one hidden frame in Core.lua).
 | `LOOT_READY`, `LOOT_OPENED`, `LOOT_CLOSED` | Gathering: loot window state. Ledger: `loot` context. |
 | `MERCHANT_SHOW/CLOSED`, `MAIL_SHOW/CLOSED`, `AUCTION_HOUSE_SHOW/CLOSED`, `TRAINER_SHOW/CLOSED`, `TAXIMAP_OPENED/CLOSED`, `TRADE_SHOW/CLOSED`, `BANKFRAME_OPENED/CLOSED` | Ledger: open/closed context, registered in a loop from `CONTEXT_EVENTS`. `MERCHANT_SHOW` also clears the vendor queues. |
 | `QUEST_TURNED_IN` | Ledger: `quest` flag |
-| `MAIL_INBOX_UPDATE` | Ledger: settle returned-auction clicks. Inventory: rescan mail. |
-| `MAIL_CLOSED` | Ledger: forget pending returns |
+| `MAIL_INBOX_UPDATE` | Ledger: settle returned-auction clicks. Inventory: rescan mail, only while the mailbox is open, at most once per `I.MAIL_SCAN_GAP` (0.5 s; updates within the gap queue one scan at its end). |
+| `MAIL_CLOSED` | Ledger: forget pending returns. Inventory: run a queued mail scan at once. |
 | `BAG_UPDATE_DELAYED` | Inventory: rescan bags (and the bank if it is open) |
 | `BANKFRAME_OPENED/CLOSED`, `PLAYERBANKSLOTS_CHANGED` | Inventory: bank scan |
 | `MERCHANT_SHOW`, `MERCHANT_UPDATE` | VendorGuard: buyback list snapshot and diff |
+| `MERCHANT_CLOSED` | VendorGuard: hide the buy-back popup and drop waiting offers |
 | `AUCTION_HOUSE_SHOW` | Scan: add the button. HouseDetect: detect the house. Auctions: query owned auctions. |
 | `AUCTION_HOUSE_CLOSED` | Scan: stop a running scan. HouseDetect: stop detection. |
 | `ADDON_LOADED` (`Blizzard_AuctionHouseUI`) | Scan: add the button |
@@ -138,7 +146,10 @@ Every event goes through `ns.On` (one hidden frame in Core.lua).
   - Scan: chunked reading and a 60 s timeout.
   - HouseDetect: query pacing.
   - Quests: chunked index build.
-- `C_Timer.NewTicker(10)`: refresh.
+  - Inventory: the queued mail scan (end of the 0.5 s gap).
+  - Core: the batched redraw (`ns.Redraw`, 0.1 s) and the item-info redraw (0.5 s).
+  - VendorGuard: the next queued buy-back offer, shown one frame after the popup hides.
+- `C_Timer.NewTicker(10)`: `ns.Redraw` (no data change).
 
 **Slash commands** (`/cutpurse`, `/cl`, `/ll`, `/lootledger`, `/pp`):
 
@@ -180,8 +191,10 @@ chars[realm .. "-" .. name] = {        -- realm is "" on Forever, so keys look l
   auctions = { t, list = { { id, n, unit, lo, hi } } },
   house, houseSource ("detected"|"manual"), houseCheck = { at, clear },
   lastScanAt, importedPickpocket, lootPricesFrom,
+  session = { start (time()), inc, exp, bySrc[source] = { inc, exp },     -- this session (see §3 Session)
+              acts[activityKey] = { copper, value, count, empty, items, lootV, lootN } },
 }
-ui = { period, boxShown, boxPos, winPos, marketItem, marketRecent, house (legacy, pre-3.9) }
+ui = { period, boxShown, boxPos, winPos, marketItem, marketRecent, house (legacy, pre-3.9; removed once migrated) }
 items[id] = { name, quality, bound }
 trade[realm .. "|" .. faction] = {
   items[id] = { sales = { { t, n, net, vendor? } }, lost = { { t, n, dep } }, posts = { { t, n, dep } },
@@ -204,6 +217,7 @@ Legacy only. It is read once at login for the v2 migration and then set to `nil`
 
 - `ui.boxShown = true`, `ui.period = "today"`, `ledger = { days = {}, recent = {} }`, `acts = {}`.
 - `inv = { scanned = {} }`, `acc.items = {}`.
+- `session = { start = time() }` when the character has none; Ledger and Gathering fill in their parts.
 - Other tables are created on first write.
 
 ### Retention and trimming
@@ -228,7 +242,7 @@ Legacy only. It is read once at login for the v2 migration and then set to `nil`
 | Gathering | One-time import of `PickpocketTrackerDB` into the `pickpocket` bucket (flag `importedPickpocket`) |
 | Gathering | Days from before 3.3 get `items`, and buckets/days from before 3.12 get `lootV`/`lootN`, lazily in `G.Bucket` / `G.Day` |
 | Gathering | `G.LockOldLoot` (3.12): gives loot without a saved price today's AH price after the cut, once. It runs only when the house is detected or manual, never a guess. Flag: `lootPricesFrom`. It is called again from `Prices.SetHouse`. |
-| Prices | Pre-3.9 account-wide `ui.house` is copied to `ns.db.house` as manual. The old key is not removed. |
+| Prices | Pre-3.9 account-wide `ui.house`: once per account, copied as manual to every saved character of that house's faction (any faction for a neutral house) that has no house yet, then `ui.house` is set to nil. Other-faction characters that earlier versions gave it (same house, manual) go back to detection. Waits for a later login if the house isn't in the feed. Loot already locked at a wrong house's prices (`lootPricesFrom`) is left as is. |
 | Prices | Feeds from before 3.16 have other trending keys. They read as empty lists. |
 
 ## 6. Dependencies
@@ -250,7 +264,7 @@ Legacy only. It is read once at login for the v2 migration and then set to `nil`
 
 - **Combat lockdown:** nothing checks `InCombatLockdown` or `PLAYER_REGEN_*`. The addon creates no secure or protected frames and calls no protected functions itself, so combat has not needed handling. The window, box and tooltips are plain frames.
 - **Protected / hardware-event calls:**
-  - `BuybackItem` runs from the StaticPopup's Accept click, and `ReloadUI()` from the header button.
+  - `BuybackItem` runs from the StaticPopup's Accept click, and `ReloadUI()` from the header button. The popup offers the stack with the same link and size; it is hidden when the merchant closes, and offers queue one at a time.
   - `C_AuctionHouse.ReplicateItems` runs from the Scan button or `/cl scan`.
   - `C_AuctionHouse.SendSearchQuery` (HouseDetect) runs from `C_Timer` callbacks, not a hardware event. It is `pcall`'d and detection just stops if it fails. **Unsure** whether Forever requires a hardware event for it.
   - `QueryOwnedAuctions` / `GetOwnerAuctionItems` are `pcall`'d.
@@ -274,6 +288,8 @@ Legacy only. It is read once at login for the v2 migration and then set to `nil`
   - `ReplicateItems` exists and what it includes; `GetReplicateItemInfo` buyout is per stack (Scan.lua).
   - Which owned-auctions API exists; modern `buyoutAmount` is per unit; whether `GetOwnedAuctionInfo` counts from 1; time-left bands assume 24 h max (Auctions.lua).
   - `C_Item.GetItemID` may throw on an empty location (Ledger.lua).
+  - `GetInboxInvoiceInfo`: the code reads the 11th return as the count; modern docs put it 10th with a boolean 11th. A non-number reads as "count unknown" (Ledger.lua `L.Invoice`).
+  - `PLAYER_ENTERING_WORLD` passes `isInitialLogin, isReloadingUi` (Core.lua). If it doesn't, every `/reload` starts a new session.
   - `CalculateCommodityDeposit(id, 2, 1)` with `2` = 24 h (Advisor.lua). The fallback deposit estimate is 15 % of vendor price per 12 h.
 - **Locale:**
   - Chat and mail parsing turns GlobalStrings into patterns (`ns.ToPattern`), so it follows the client language.
@@ -284,22 +300,27 @@ Legacy only. It is read once at login for the v2 migration and then set to `nil`
   - Long work is split across frames: scan 2000 listings per frame, Questie 250 quests per frame.
   - Price lookups are cached for 5 min. History, trending and week-hours are cached by source string.
   - `Trade.LossRate` is cached per store and day.
-  - The box only computes while shown.
+  - Redraws are batched: many `ns.Refresh()` calls in 0.1 s cost one redraw.
+  - The box only computes while shown. It's shown by default and recomputes on every redraw.
+  - `InventoryPlan`/`NetWorth` are reused between redraws until data changes or 60 s pass, so the 10 s ticker doesn't recompute every owned item's advice.
+  - `NetWorth` adds up owned counts once (`Inventory.AllItems`) and values each item once per house (`UnitWorth(id, house, qty)`), instead of calling `Inventory.Total` for every item of every character.
+  - Mail is rescanned only while the mailbox is open, at most every 0.5 s.
+  - The sorted house list and the guessed house (per faction) are remembered per feed table in `Prices.lua`, and cleared by `ClearCache`.
 
 ## 8. Conventions
 
 - **File header:** `-- Cutpurse Ledger: <topic>` and a plain-language explanation of what the file does and why, then `local ADDON, ns = ...`, then `local X = {}; ns.X = X`.
 - **Naming:** module tables are short single letters or abbreviations locally (`G`, `L`, `P`, `A`, `I`, `S`, `Q`, `Tr`, `Au`, `T`, `C`). Public functions are PascalCase on the module (`P.Get`, `A.Decide`). Locals are PascalCase functions and camelCase variables. Tunables live in an UPPER_CASE constant or a `SETTINGS` table at the top of the file (`A.SETTINGS`, `Tr.SETTINGS`, `S.THROTTLE`). Saved-data keys are short (`t`, `a`, `s`, `n`, `q`).
 - **Style:** 2-space indent, Lua 5.1 (CI parses with `luaVersion: "5.1"`). Comments explain intent and edge cases in plain English. Each data structure is documented in a comment next to its code. Money is integer copper. Days are local `YYYY-MM-DD` from `ns.DayKey`, except the advice track record and feed series, which are UTC.
-- **Defensive API use:** check that a function exists before calling it (`if C_X and C_X.Fn then`), `pcall` anything that may throw or that reads third-party data (Questie, TSM), and treat malformed feed strings as "no data", never as an error.
+- **Defensive API use:** check that a function exists before calling it (`if C_X and C_X.Fn then`), `pcall` anything that may throw or that reads third-party data (Questie, TSM), and treat malformed feed strings as "no data", never as an error (check `type(s) == "string"` before `s:match`). WoW's `xpcall` passes extra arguments (`xpcall(fn, handler, ...)`); plain Lua 5.1's doesn't, but the addon only runs in WoW and the tests run Lua 5.3.
 - **User-facing text:** plain, short, no jargon. Use `ns.Print` for chat, `ns.Money`/`ns.Signed` for amounts, and `ns.Theme` colors.
 - **Adding a feature:**
   1. Data or logic goes in its own file (or the matching module), exposed as `ns.<Module>`. Listen with `ns.On`, initialize saved data in `ns.OnInit` with `x = x or {}`, and call `ns.Refresh()` after changing data.
   2. Add the file to `LootLedger.toc` after anything it captures at load time. Add it to `tests/harness.mjs` callers if tests need it. `window.test.mjs` reads the .toc order.
   3. UI: a new tab is `ns.RegisterTab({...})` in `UI/Tab<Name>.lua` and returns row specs, so `Window.lua` needs no change. A page shown inside another tab is registered as `ns.Views.<name>`.
   4. New saved fields: lazy default, and a migration in an `OnInit` step if old data needs converting. Document the shape in §5.
-  5. Add tests in `tests/<area>.test.mjs` using `luaVM({ files: [...] })` and the stubs (`GAIN`, `FIRE`, `ADVANCE`, `INBOX`, `BAGS`, ...).
-- **Checks today:** `npm test` (runs `node --test poller/*.test.mjs tests/*.test.mjs`, 287 tests passing at the time of writing) plus the luaparse syntax step in `.github/workflows/test.yml`. There is no `make check` yet.
+  5. Add tests in `tests/<area>.test.mjs` using `luaVM({ files: [...] })` and the stubs (`GAIN`, `FIRE`, `ADVANCE`, `INBOX`, `BAGS`, ...). Errors the addon catches and reports land in `ERRORS`, and `run()` rethrows them, so they still fail the test.
+- **Checks today:** `npm test` (runs `node --test poller/*.test.mjs tests/*.test.mjs`, 318 tests passing at the time of writing) plus the luaparse syntax step in `.github/workflows/test.yml`. There is no `make check` yet.
 
 ## 9. Known issues / open questions
 
@@ -310,11 +331,9 @@ Legacy only. It is read once at login for the v2 migration and then set to `nil`
 - **`/cl reset` has no confirmation.** It only clears `acts` and `ledger` for this character. Trade record, holds, advice, inventory and scans stay, and `importedPickpocket` / `lootPricesFrom` stay set.
 - **Unused saved field.** `acts[*].value` and `days[*].value` (vendor value of loot) are accumulated and summed in `G.Sum`, but nothing reads them. Displayed value comes from `G.Value` (copper + `ItemsValue`).
 - **Side effects in "read" functions.** `Advisor.Decide` writes `ns.acc.holds` (via `Hold`), and `Advisor.InventoryPlan` writes `ns.acc.advice`. Both run from tooltips and renders, including every 10 s while the window is open.
-- **No error isolation in the event bus.** Errors in one handler stop later handlers for the same event, e.g. `CHAT_MSG_MONEY` runs Gathering, then Ledger.
 - **Old slash aliases may collide.** `/pp` and `/ll` are kept for old habits. `/pp` may collide with the old PickpocketTracker addon if both are installed (unverified).
 - **AH refunds on non-English clients** are logged as "Mail received" (see §7).
 - **Unused parameter.** `G.ClaimMoney(delta)` ignores `delta`.
-- **Legacy key never removed.** `ns.ui.house` is never cleared after migrating.
 - **`LootLedgerDB`** is still declared as a per-character SavedVariable but only exists for migration.
 - **Interface 16001 and all "unverified on WoW: Forever" API notes** in §7 are open questions. Confirm in game before relying on them.
 

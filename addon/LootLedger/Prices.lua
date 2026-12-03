@@ -34,8 +34,8 @@ end
 -- { sold24, normal (nil if not known yet), auctions24 } or nil
 function P.Sales(itemID, houseID)
   local h = CurrentHouse(houseID)
-  local s = h and h.sales and h.sales[itemID]
-  if not s then return nil end
+  local s = h and type(h.sales) == "table" and h.sales[itemID]
+  if type(s) ~= "string" then return nil end
   local sold, normal, auctions = s:match("^(%d+),(%-?%d+),(%d+)$")
   if not sold then return nil end
   normal = tonumber(normal)
@@ -123,6 +123,32 @@ function P.Houses()
   return list
 end
 
+-- The biggest house of a faction (nil: none), and the biggest house of all. Price
+-- lookups ask for the house many times per item while it is only a guess, so the
+-- answers are remembered for this feed table (a new feed loads only at login or
+-- /reload). Cleared by P.ClearCache.
+local biggest = {}  -- { feed, all = id|false, by[tostring(faction)] = id|false }
+local function Biggest(feed)
+  if not biggest.list or biggest.feed ~= feed then
+    local list = P.Houses()
+    biggest = { feed = feed, list = list, all = list[1] and list[1].id or false, by = {} }
+  end
+  return biggest
+end
+local function BiggestOf(faction)
+  local feed = Feed()
+  local b = Biggest(feed)
+  local key = tostring(faction)
+  if b.by[key] == nil then
+    local houses, found = FeedHouses(feed), false
+    for _, h in ipairs(b.list) do
+      if houses[h.id].faction == faction then found = h.id; break end
+    end
+    b.by[key] = found
+  end
+  return b.by[key] or nil
+end
+
 -- The house this character reads prices from. Stored per character, because
 -- alts on the other faction (or at a neutral AH) use a different house.
 -- Returns id, confirmed (bool), source ("detected" | "manual" | "guess")
@@ -138,12 +164,7 @@ function P.House()
   if chosen then return chosen, true, db.houseSource or "manual" end
   -- Not known yet: guess the biggest house of the player's faction.
   local faction = UnitFactionGroup and UnitFactionGroup("player")
-  local guess
-  for _, h in ipairs(P.Houses()) do
-    if houses[h.id].faction == faction then guess = h.id; break end
-  end
-  guess = guess or (P.Houses()[1] and P.Houses()[1].id)
-  return guess, false, "guess"
+  return BiggestOf(faction) or Biggest(feed).all or nil, false, "guess"
 end
 
 -- The house a saved character reads prices from: this character's own, else the
@@ -152,9 +173,8 @@ function P.HouseFor(ch)
   if ch == ns.db then return (P.House()) end
   local houses = FeedHouses(Feed())
   if ch.house and houses[ch.house] then return ch.house end
-  for _, h in ipairs(P.Houses()) do
-    if ch.faction and houses[h.id].faction == ch.faction then return h.id end
-  end
+  local id = ch.faction and BiggestOf(ch.faction)
+  if id then return id end
   return (P.House())
 end
 
@@ -166,11 +186,29 @@ function P.SetHouse(id, source)
   if ns.Gathering and ns.Gathering.LockOldLoot then ns.Gathering.LockOldLoot() end
 end
 
+-- Before 3.9 the house was one setting for the whole account (ui.house). Move it
+-- once: to every saved character of that house's faction that has no house yet,
+-- then drop the old key, so new characters, the other faction and "/cl house auto"
+-- stay on detection. Earlier versions copied it at every login to any character
+-- without a house; other-faction alts that got it that way go back to detection.
+-- If the house isn't in the feed (no feed yet), its faction is unknown: try again
+-- at the next login.
 ns.OnInit(function()
-  -- Before 3.9 the house was one setting for the whole account.
-  if ns.ui.house and not ns.db.house then
-    ns.db.house, ns.db.houseSource = ns.ui.house, "manual"
+  local old = ns.ui.house
+  local h = old and FeedHouses(Feed())[old]
+  if type(h) ~= "table" then return end
+  local sided = h.faction == "Horde" or h.faction == "Alliance"  -- else neutral: any faction
+  for _, ch in pairs(ns.acc.chars) do
+    if type(ch) == "table" then
+      local wrongSide = sided and ch.faction and ch.faction ~= h.faction
+      if not wrongSide and not ch.house and (ch.faction or not sided) then
+        ch.house, ch.houseSource = old, "manual"
+      elseif wrongSide and ch.house == old and ch.houseSource == "manual" then
+        ch.house, ch.houseSource, ch.houseCheck = nil, nil, nil
+      end
+    end
   end
+  ns.ui.house = nil
 end)
 
 local function FromFeed(itemID, c, houseID)
@@ -261,8 +299,8 @@ function P.History(itemID)
   local feed = Feed()
   local houseID = P.House()
   local house = houseID and FeedHouses(feed)[houseID]
-  local s = house and house.hist and house.hist[itemID]
-  if not s then return nil end
+  local s = house and type(house.hist) == "table" and house.hist[itemID]
+  if type(s) ~= "string" then return nil end
   local cached = histCache[itemID]
   if cached and cached.src == s then return cached end
 
@@ -465,4 +503,9 @@ function P.NormalPrice(p, itemID)
   return p.avg7 or p.historical or p.region or p.market
 end
 
-function P.ClearCache() cache = {}; histCache = {}; trendCache = nil; weekCache = nil end
+-- Prices or the house changed: forget what was worked out from them, here and in
+-- the Advisor's reused plan and net worth (ns.DataChanged).
+function P.ClearCache()
+  cache, histCache, trendCache, weekCache, biggest = {}, {}, nil, nil, {}
+  ns.DataChanged()
+end

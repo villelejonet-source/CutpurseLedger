@@ -44,3 +44,51 @@ test("alts on another auction house (realm names are empty on Forever) aren't co
   // Vanish 10 + Alt 5 (same house) + Old 2 (no house known yet: same realm and faction) ; not Other's 50
   assert.equal(get("ns.Inventory.AllItems()[2589].total"), 17);
 });
+
+// Mail: one stack of Linen Cloth in the inbox. SCANS counts mail scans.
+const MAIL = CLIENT + `
+  INBOX = { { sender = "Alt", items = { [1] = { id = 2589, count = 5 } } } }
+  GetInboxItemLink = function(i, a)
+    local it = INBOX[i] and INBOX[i].items and INBOX[i].items[a]
+    return it and LINK(it.id)
+  end
+`;
+const mailVM = () => {
+  const v = luaVM({ files: FILES, before: MAIL });
+  v.run(`SCANS = 0
+         local scan = ns.Inventory.ScanMail
+         ns.Inventory.ScanMail = function() SCANS = SCANS + 1; scan() end`);
+  return v;
+};
+
+test("mail: an inbox update with the mailbox shut doesn't touch the saved counts", () => {
+  const { run, get } = mailVM();
+  run(`ns.db.inv.mail = { [2589] = 5 }; INBOX = {}; FIRE("MAIL_INBOX_UPDATE"); ADVANCE(1)`);
+  assert.equal(get("SCANS"), 0);
+  assert.equal(get("ns.db.inv.mail[2589]"), 5);
+});
+
+test("mail: a burst of inbox updates costs one scan now and one at the end of the gap", () => {
+  const { run, get } = mailVM();
+  run(`FIRE("MAIL_SHOW")
+       for i = 1, 5 do FIRE("MAIL_INBOX_UPDATE") end`);
+  assert.equal(get("SCANS"), 1);
+  assert.equal(get("ns.db.inv.mail[2589]"), 5);
+  run(`ADVANCE(ns.Inventory.MAIL_SCAN_GAP)`);
+  assert.equal(get("SCANS"), 2);
+  run(`ADVANCE(5)`);
+  assert.equal(get("SCANS"), 2);
+  run(`FIRE("MAIL_INBOX_UPDATE")`);  // after the gap: at once again
+  assert.equal(get("SCANS"), 3);
+});
+
+test("mail: closing the mailbox runs a waiting scan, so taken mail isn't counted twice", () => {
+  const { run, get } = mailVM();
+  run(`FIRE("MAIL_SHOW"); FIRE("MAIL_INBOX_UPDATE")
+       INBOX = {}; FIRE("MAIL_INBOX_UPDATE")      -- taken within the gap: waits
+       FIRE("MAIL_CLOSED")`);
+  assert.equal(get("SCANS"), 2);
+  assert.equal(get("ns.db.inv.mail[2589]"), null);
+  run(`ADVANCE(1)`);
+  assert.equal(get("SCANS"), 2, "the timer doesn't scan again");
+});

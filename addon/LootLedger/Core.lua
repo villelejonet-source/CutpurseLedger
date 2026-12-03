@@ -76,12 +76,17 @@ end
 -- loaded the item yet, ask for it and return nil; ns.Refresh runs when it arrives.
 -- classID: 0 consumable, 2 weapon, 4 armor, 7 trade goods, 12 quest, ...
 -- bindType: 1 = binds when picked up (can't be traded)
-local pendingItems = {}
+-- An item the server can't load (removed items, some feed IDs) is asked for at most
+-- ITEM_REQUESTS_MAX times per session, so its redraw can't ask again forever.
+local ITEM_REQUESTS_MAX = 3
+local pendingItems = {}  -- id -> true while a request is out
+local itemRequests = {}  -- id -> requests made this session (MAX once the server said no)
 function ns.ItemDetails(id)
   local name, _, quality, _, _, _, _, _, _, _, _, classID, _, bindType = ns.ItemInfo(id)
   if name then return { name = name, quality = quality, classID = classID, bindType = bindType } end
-  if not pendingItems[id] and C_Item and C_Item.RequestLoadItemDataByID then
-    pendingItems[id] = true
+  local asked = itemRequests[id] or 0
+  if not pendingItems[id] and asked < ITEM_REQUESTS_MAX and C_Item and C_Item.RequestLoadItemDataByID then
+    pendingItems[id], itemRequests[id] = true, asked + 1
     C_Item.RequestLoadItemDataByID(id)
   end
   return nil
@@ -173,15 +178,28 @@ for _, p in ipairs(ns.PERIODS) do PERIOD_BY_KEY[p.key] = p end
 -- Number of calendar days in a period (nil for session / all time).
 function ns.PeriodDays(period) return PERIOD_BY_KEY[period] and PERIOD_BY_KEY[period].days end
 
--- Session = since you logged in (or typed /cl session).
-ns.sessionStart = GetTime()      -- for durations
-ns.sessionStartTime = time()     -- for timestamps
-local sessionResets = {}
-function ns.OnSessionReset(fn) table.insert(sessionResets, fn) end
-function ns.ResetSession()
-  ns.sessionStart, ns.sessionStartTime = GetTime(), time()
-  for _, fn in ipairs(sessionResets) do fn() end
+-- Session = since you logged in (or typed /cl session). It is saved per character,
+-- so a /reload (or the Reload button) keeps it; the first PLAYER_ENTERING_WORLD
+-- after login decides whether this is a reload (see Startup).
+--   ns.db.session = { start = time(),
+--     inc, exp, bySrc = { [source] = { inc, exp } },                       -- Ledger
+--     acts = { [activityKey] = { copper, value, count, empty, items, lootV, lootN } } }  -- Gathering
+-- ns.OnSession(fn): fn(session) runs for a new session and for one loaded from saved
+-- data, so it fills in what is missing and points its module at the table.
+ns.sessionStartTime = time()
+local sessionSteps = {}
+function ns.OnSession(fn) table.insert(sessionSteps, fn) end
+local function UseSession(s)
+  ns.sessionStartTime = s.start
+  for _, fn in ipairs(sessionSteps) do fn(s) end
 end
+function ns.ResetSession()
+  local s = { start = time() }
+  if ns.db then ns.db.session = s end
+  UseSession(s)
+end
+-- Seconds since the session started.
+function ns.SessionSeconds() return time() - ns.sessionStartTime end
 
 -- Midnight, n days ago (0 = today).
 function ns.DayStart(daysAgo)
@@ -204,7 +222,7 @@ ns.ShortDate = ShortDate
 -- Big, plain heading for a period, e.g. "Today  ·  Sun 22 Nov".
 function ns.PeriodTitle(period, firstDay)
   if period == "session" then
-    return "This session", "since you logged in, " .. ns.FormatDuration(GetTime() - ns.sessionStart) .. " ago"
+    return "This session", "since you logged in, " .. ns.FormatDuration(ns.SessionSeconds()) .. " ago"
   elseif period == "today" then
     return "Today", date("%A ") .. ShortDate(time())
   elseif period == "all" then
@@ -253,10 +271,18 @@ ns.BACKDROP_TEMPLATE = BackdropTemplateMixin and "BackdropTemplate" or nil
 ---------------------------------------------------------------------------
 -- Event bus: any file can listen to any event
 ---------------------------------------------------------------------------
+-- Each handler runs protected: an error is reported through the game's error
+-- handler (the Lua error window, or BugSack), and the other handlers still run.
+function ns.ReportError(err)
+  local report = geterrorhandler and geterrorhandler()
+  if report then report(err) end
+  return err
+end
+
 local handlers = {}
 local bus = CreateFrame("Frame")
 bus:SetScript("OnEvent", function(_, event, ...)
-  for _, fn in ipairs(handlers[event]) do fn(...) end
+  for _, fn in ipairs(handlers[event]) do xpcall(fn, ns.ReportError, ...) end
 end)
 
 function ns.On(event, fn)
@@ -271,19 +297,43 @@ end
 local initSteps = {}
 function ns.OnInit(fn) table.insert(initSteps, fn) end
 
--- UI refreshers, run whenever data changes.
+-- UI refreshers: the window and the box, each only while shown.
+--   ns.Refresh()     data changed: redraw once, REFRESH_DELAY later, so a burst of
+--                    events (fast looting, a mailbox of sales) costs one redraw
+--   ns.RefreshNow()  redraw at once (opening the window, clicking a tab)
+--   ns.Redraw()      redraw soon, data unchanged (the ticker's per-hour numbers)
+-- ns.dataVersion goes up with every data change (ns.Refresh, ns.DataChanged), so
+-- results worked out from saved data can be reused until it moves (Advisor).
+ns.REFRESH_DELAY = 0.1
+ns.dataVersion = 0
 local refreshers = {}
+local redrawQueued = false
 function ns.OnRefresh(fn) table.insert(refreshers, fn) end
-function ns.Refresh()
+function ns.DataChanged() ns.dataVersion = ns.dataVersion + 1 end
+function ns.RefreshNow()
+  redrawQueued = false  -- a queued redraw is now done
   if not ns.db then return end
   for _, fn in ipairs(refreshers) do fn() end
 end
+function ns.Redraw()
+  if redrawQueued then return end
+  redrawQueued = true
+  C_Timer.After(ns.REFRESH_DELAY, function()
+    if redrawQueued then ns.RefreshNow() end
+  end)
+end
+function ns.Refresh()
+  ns.DataChanged()
+  ns.Redraw()
+end
 
 -- Item data arriving from the server: redraw once, shortly after the last one.
+-- success == false: the item doesn't exist for this client; don't ask again.
 local itemRefreshQueued = false
-ns.On("GET_ITEM_INFO_RECEIVED", function(itemID)
+ns.On("GET_ITEM_INFO_RECEIVED", function(itemID, success)
   if not pendingItems[itemID] then return end
   pendingItems[itemID] = nil
+  if success == false then itemRequests[itemID] = ITEM_REQUESTS_MAX; return end
   if itemRefreshQueued then return end
   itemRefreshQueued = true
   C_Timer.After(0.5, function() itemRefreshQueued = false; ns.Refresh() end)
@@ -328,8 +378,25 @@ ns.On("PLAYER_LOGIN", function()
   if ns.ui.boxShown == nil then ns.ui.boxShown = true end
   ns.ui.period = ns.ui.period or "today"
   ch.gold, ch.lastSeen = GetMoney(), time()
+  -- Carry on with the saved session for now: PLAYER_ENTERING_WORLD starts a new one
+  -- unless this is a /reload.
+  local s = ch.session
+  if type(s) == "table" and type(s.start) == "number" then UseSession(s) else ns.ResetSession() end
 
   for _, fn in ipairs(initSteps) do fn() end
-  ns.Refresh()
-  C_Timer.NewTicker(10, ns.Refresh)  -- keeps per-hour numbers fresh
+  ns.RefreshNow()
+  C_Timer.NewTicker(10, ns.Redraw)  -- keeps per-hour numbers fresh
+end)
+
+-- The first PLAYER_ENTERING_WORLD after login says whether this was a /reload. Only
+-- then does the saved session carry on; a real login (or a client that doesn't say)
+-- starts a new one. Later ones (zoning) change nothing.
+local sessionDecided = false
+ns.On("PLAYER_ENTERING_WORLD", function(_, isReloadingUi)
+  if sessionDecided or not ns.db then return end
+  sessionDecided = true
+  if isReloadingUi ~= true then
+    ns.ResetSession()
+    ns.Refresh()
+  end
 end)

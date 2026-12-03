@@ -74,13 +74,13 @@ if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and
     if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
     local id = data and data.id
     if not id and tooltip.GetItem then id = IdFromLink(select(2, tooltip:GetItem())) end
-    AddLines(tooltip, id)
+    xpcall(AddLines, ns.ReportError, tooltip, id)  -- a bad value must not break every tooltip
   end)
 else
   for _, tt in ipairs({ GameTooltip, ItemRefTooltip }) do
     if tt and tt.HookScript then
       tt:HookScript("OnTooltipSetItem", function(self)
-        AddLines(self, IdFromLink(select(2, self:GetItem())), true)
+        xpcall(AddLines, ns.ReportError, self, IdFromLink(select(2, self:GetItem())), true)
       end)
     end
   end

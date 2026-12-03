@@ -310,11 +310,11 @@ test("C1: the box only refreshes while it's shown, and catches up when shown", (
        local sum = ns.Ledger.Sum
        ns.Ledger.Sum = function(...) SUMS = SUMS + 1; return sum(...) end
        ns.box:Hide()
-       ns.Refresh(); ns.Refresh()`);
+       ns.Refresh(); ns.Refresh(); ADVANCE(1)`);
   assert.equal(get("SUMS"), 0);
   run(`ns.box:Show()`);
   assert.equal(get("SUMS"), 1);
-  run(`ns.Refresh()`);
+  run(`ns.Refresh(); ADVANCE(ns.REFRESH_DELAY)`);
   assert.equal(get("SUMS"), 2);
 });
 
@@ -357,4 +357,21 @@ test("B10: an item bought with honor (no gold) doesn't shift the name on the nex
     BuyMerchantItem(1, 1)
     BuyMerchantItem(2, 1); GAIN(-15)`);
   assert.deepEqual(v.log(), ["vendor_buy -15 2318"]);
+});
+
+test("pickpocket: loot line before the money, then a quest reward 2 seconds later is still a quest reward", () => {
+  const v = vm();
+  v.run(`FIRE("UNIT_SPELLCAST_SUCCEEDED", "player", nil, 921); FIRE("LOOT_READY"); FIRE("CHAT_MSG_MONEY", "You loot 50 Copper"); GAIN(50); FIRE("LOOT_CLOSED")`);
+  v.run(`ADVANCE(2); FIRE("QUEST_TURNED_IN"); GAIN(5000)`);
+  assert.deepEqual(v.log(), ["pickpocket 50", "quest 5000"]);
+});
+
+test("sale mail whose count isn't a number (unverified return order): the sale counts, with no unit price, and nothing breaks", () => {
+  const { run, log, trade, get } = vm();
+  run(`INBOX[1] = ${saleMail("Linen Cloth", "true", 1000, 50, 30)}
+       TakeInboxMoney(1)
+       SERVER_TAKE_MONEY(1)`);
+  assert.deepEqual(log(), ["ah_sale 950", "ah_deposit_back 30"]);
+  assert.deepEqual(trade(), ["Sale 2589 nil 950"]);
+  assert.equal(get("ns.Trade.Item(2589).tot.unknownNet"), 950);
 });

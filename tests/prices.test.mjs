@@ -133,3 +133,88 @@ test("supply & demand entries: parsed field by field; malformed ones dropped; da
   assert.equal(get(`#${T}.lists.busy`), 0);
   assert.equal(get(`${T}.byItem[2589].list`), "flooding");
 });
+
+// Before 3.9 the house was one account-wide setting (ui.house = 113, a Horde house).
+const LEGACY = feed(`houses = {
+  [113] = { name = "Horde", faction = "Horde", updated = 1800000000, listings = 900, days = 3, items = {} },
+  [200] = { name = "Alliance", faction = "Alliance", updated = 1800000000, listings = 500, days = 3, items = {} },
+},`) + `
+  LootLedgerAccountDB = { ui = { house = 113 }, chars = {
+    ["-Vanish"] = { name = "Vanish", realm = "", faction = "Horde" },
+    ["-Alty"]   = { name = "Alty", realm = "", faction = "Horde" },
+    ["-Paly"]   = { name = "Paly", realm = "", faction = "Alliance", house = 113, houseSource = "manual" },
+    ["-Priest"] = { name = "Priest", realm = "", faction = "Alliance", house = 200, houseSource = "detected" },
+  } }
+`;
+const select2 = (get) => get("select(2, ns.Prices.House())");  // confirmed (true) or a guess (false)
+
+test("legacy house: moved once to the characters of its faction, then the old key is gone", () => {
+  const { get } = luaVM({ files: FILES, before: LEGACY });
+  assert.equal(get("ns.db.house"), 113);
+  assert.equal(get("ns.db.houseSource"), "manual");
+  assert.equal(get(`ns.acc.chars["-Alty"].house`), 113, "same-faction alt not logged in gets it too");
+  assert.equal(get("ns.ui.house"), null);
+});
+
+test("legacy house: an other-faction alt that got it by mistake goes back to detection; others are left alone", () => {
+  const { get } = luaVM({ files: FILES, before: LEGACY });
+  assert.equal(get(`ns.acc.chars["-Paly"].house`), null);
+  assert.equal(get(`ns.acc.chars["-Paly"].houseSource`), null);
+  assert.equal(get(`ns.acc.chars["-Priest"].house`), 200);
+  assert.equal(get(`ns.acc.chars["-Priest"].houseSource`), "detected");
+});
+
+test("legacy house: a new character on the other faction doesn't get it", () => {
+  const { get } = luaVM({ files: FILES, before: LEGACY + `FACTION = "Alliance"; LootLedgerAccountDB.chars = {}` });
+  assert.equal(get("ns.db.house"), null);
+  assert.equal(select2(get), false);
+});
+
+test("legacy house: '/cl house auto' survives a relog", () => {
+  const { run, get } = luaVM({ files: FILES, before: LEGACY });
+  run(`ns.db.house, ns.db.houseSource, ns.db.houseCheck = nil, nil, nil`);  // what /cl house auto does
+  run(`FIRE("PLAYER_LOGIN")`);
+  assert.equal(get("ns.db.house"), null);
+  assert.equal(select2(get), false);
+});
+
+test("legacy house: without a feed nothing moves yet, and the old key is kept for later", () => {
+  const { get } = luaVM({ files: FILES, before: LEGACY + `LootLedgerPrices = nil` });
+  assert.equal(get("ns.db.house"), null);
+  assert.equal(get("ns.ui.house"), 113);
+});
+
+test("sales and history entries that aren't strings read as no data, not an error", () => {
+  const { get } = luaVM({
+    files: FILES,
+    before: feed(`houses = { [113] = { name = "Horde", faction = "Horde", updated = 1800000000, listings = 10, days = 3, items = {},
+      sales = { [2589] = 12, [2318] = "5,4,2" }, hist = { [2589] = { "d=1" }, [2318] = "t=10" } } },`),
+  });
+  assert.equal(get("ns.Prices.Sales(2589)"), null);
+  assert.equal(get("ns.Prices.Sales(2318).sold24"), 5);
+  assert.equal(get("ns.Prices.History(2589)"), null);
+  assert.equal(get("ns.Prices.History(2318).trend"), 0.01);
+});
+
+test("sales and history tables that aren't tables read as no data", () => {
+  const { get } = luaVM({
+    files: FILES,
+    before: feed(`houses = { [113] = { name = "Horde", faction = "Horde", updated = 1800000000, listings = 10, days = 3, items = {},
+      sales = "broken", hist = 7 } },`),
+  });
+  assert.equal(get("ns.Prices.Sales(2589)"), null);
+  assert.equal(get("ns.Prices.History(2589)"), null);
+});
+
+test("the guessed house is remembered for the feed, and worked out again after ClearCache or a new feed", () => {
+  const { run, get } = luaVM({ files: FILES, before: TWO_HOUSES });
+  assert.equal(get("ns.Prices.House()"), 113);               // the biggest Horde house
+  run(`LootLedgerPrices.houses[114].listings = 5000`);
+  assert.equal(get("ns.Prices.House()"), 113);               // same feed: remembered
+  run(`ns.Prices.ClearCache()`);                             // e.g. "/cl house auto"
+  assert.equal(get("ns.Prices.House()"), 114);
+  run(`local f = {}; for k, v in pairs(LootLedgerPrices) do f[k] = v end
+       f.houses = { [113] = LootLedgerPrices.houses[113] }; LootLedgerPrices = f`);
+  assert.equal(get("ns.Prices.House()"), 113);               // a new feed table
+  assert.equal(get("ns.Prices.HouseFor({ faction = 'Horde' })"), 113);
+});

@@ -108,7 +108,7 @@ function Tr.Sale(id, n, net, now)
   lossCache = nil
   now = now or time()
   local e = Tr.Item(id, true)
-  if n and n > 0 then
+  if type(n) == "number" and n > 0 then
     e.sales[#e.sales + 1] = { t = now, n = n, net = net }
     e.tot.soldN = e.tot.soldN + n
     e.tot.ahN = e.tot.ahN + n
