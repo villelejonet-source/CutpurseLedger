@@ -11,6 +11,13 @@ push a tag `vX.Y.Z`. The Release workflow builds the zip from that tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Early look at weekly patterns:** in the Market tab, Weekly pattern and Time
+  of week no longer stay empty until a pattern is proven. They show what has
+  been measured so far in grey, how far along the data is, and around which day
+  a pattern is first judged. The sell advice still uses proven patterns only.
+
 ### Fixed
 
 - **Auction house setting from before 3.9:** it is now moved once, only to

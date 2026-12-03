@@ -61,7 +61,7 @@ Every file starts with `local ADDON, ns = ...` and adds one module table to the 
 | 21 | `UI/TabHome.lua` | tab `home` (order 1) | "Do this next" cards, net worth, profit for the period |
 | 22 | `UI/TabEarnings.lua` | tab `earnings` (order 2) | Subtabs Summary (overview plus gathering summary), one per activity, and Gold log |
 | 23 | `UI/TabInventory.lua` | tab `sell` (order 3) | Sell tab: advice list by filter, this character's auctions, track record line |
-| 24 | `UI/TabMarket.lua` | tab `market` (order 4), `ns.OpenMarket` | Item subtab (chart, movement, day-by-day, weekly pattern, time of week, posting, results, supply & demand) plus the trending lists. Alt+click hook. |
+| 24 | `UI/TabMarket.lua` | tab `market` (order 4), `ns.OpenMarket` | Item subtab (chart, movement, day-by-day, weekly pattern, time of week, posting, results, supply & demand) plus the trending lists. Weekly pattern and time of week show a grey "early look" (what the feed has measured, and when a pattern is first judged) until the feed marks them reliable; the advice never uses it. Alt+click hook. |
 | 25 | `Slash.lua` | `SlashCmdList.LOOTLEDGER` | Slash commands |
 
 Files read other modules either at load time or at runtime. **Load-time dependencies that fix the order:**
@@ -320,7 +320,7 @@ Legacy only. It is read once at login for the v2 migration and then set to `nil`
   3. UI: a new tab is `ns.RegisterTab({...})` in `UI/Tab<Name>.lua` and returns row specs, so `Window.lua` needs no change. A page shown inside another tab is registered as `ns.Views.<name>`.
   4. New saved fields: lazy default, and a migration in an `OnInit` step if old data needs converting. Document the shape in §5.
   5. Add tests in `tests/<area>.test.mjs` using `luaVM({ files: [...] })` and the stubs (`GAIN`, `FIRE`, `ADVANCE`, `INBOX`, `BAGS`, ...). Errors the addon catches and reports land in `ERRORS`, and `run()` rethrows them, so they still fail the test.
-- **Checks today:** `npm test` (runs `node --test poller/*.test.mjs tests/*.test.mjs`, 318 tests passing at the time of writing) plus the luaparse syntax step in `.github/workflows/test.yml`. There is no `make check` yet.
+- **Checks today:** `npm test` (runs `node --test poller/*.test.mjs tests/*.test.mjs`, 325 tests passing at the time of writing) plus the luaparse syntax step in `.github/workflows/test.yml`. There is no `make check` yet.
 
 ## 9. Known issues / open questions
 
