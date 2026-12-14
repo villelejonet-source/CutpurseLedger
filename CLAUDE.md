@@ -48,7 +48,7 @@ Every file starts with `local ADDON, ns = ...` and adds one module table to the 
 | 8 | `Advisor.lua` | `ns.Advisor` | `Decide(id, qty)` returns the action plus a reason. Also: `PostPlan` (suggested price, queue, chance to sell, deposit, vendor floor), `Timing` (weekly patterns), holds with deadlines, the track record (`Score`/`ScoreText`), `InventoryPlan`, `NetWorth`/`UnitWorth` |
 | 9 | `Auctions.lua` | `ns.Auctions` | Reads this character's own auctions at the AH (modern or classic API), saves them in `ns.db.auctions`, and `Live()` gives chance and expected-back per auction |
 | 10 | `VendorGuard.lua` | (none) | Diffs the vendor buyback list. Selling an item below its AH value prints a warning and shows the `LOOTLEDGER_BUYBACK` popup. |
-| 11 | `HouseDetect.lua` | `ns.DetectHouse` | On AH open, sends up to 5 commodity searches and matches quantity and price against every house in the feed. A clear winner becomes `SetHouse(id, "detected")`. Runs at most once a day per character. |
+| 11 | `HouseDetect.lua` | `ns.DetectHouse` | On AH open, sends up to 5 commodity searches and matches quantity and price against the houses in the feed that the character can use (its faction's and the neutral ones). A clear winner becomes `SetHouse(id, "detected")`. It decides nothing with fewer than 4 answers (all of them when fewer were asked), with a feed older than 6 h, or during a full scan; a scan that starts stops it. Runs at most once a day per character, and again after an unclear result. |
 | 12 | `Quests.lua` | `ns.Quests` | Builds an itemID → quests index from Questie's `QuestDB` global, 250 quests per frame, 8 s after `PLAYER_ENTERING_WORLD`. Off without Questie. |
 | 13 | `Tooltip.lua` | (none) | Adds the advice, prices, trend, timing, sales, trending state, quest use and owned count to item tooltips |
 | 14 | `UI/Theme.lua` | `ns.Theme` | Colors (`T.C`), icons, flat-texture drawing helpers, `T.Button` (tab/pill/chip) |
@@ -266,7 +266,7 @@ Legacy only. It is read once at login for the v2 migration and then set to `nil`
 - **Protected / hardware-event calls:**
   - `BuybackItem` runs from the StaticPopup's Accept click, and `ReloadUI()` from the header button. The popup offers the stack with the same link and size; it is hidden when the merchant closes, and offers queue one at a time.
   - `C_AuctionHouse.ReplicateItems` runs from the Scan button or `/cl scan`.
-  - `C_AuctionHouse.SendSearchQuery` (HouseDetect) runs from `C_Timer` callbacks, not a hardware event. It is `pcall`'d and detection just stops if it fails. **Unsure** whether Forever requires a hardware event for it.
+  - `C_AuctionHouse.SendSearchQuery` (HouseDetect) runs from `C_Timer` callbacks, not a hardware event. It is `pcall`'d and detection just stops if it fails. **Unsure** whether Forever requires a hardware event for it. Starting a full scan (`ReplicateItems`) while these searches run leaves some unanswered (seen in game), which is why detection needs 4 answers and stops for a scan.
   - `QueryOwnedAuctions` / `GetOwnerAuctionItems` are `pcall`'d.
 - **Taint:** only `hooksecurefunc` post-hooks and `TooltipDataProcessor` post-calls are used, with no replaced globals. Hooks must stay side-effect-only, must not error, and must not call protected APIs. The one global table written is `StaticPopupDialogs.LOOTLEDGER_BUYBACK` plus `tinsert(UISpecialFrames, ...)`.
 - **API differences handled in code (modern first, classic fallback):**
@@ -320,7 +320,7 @@ Legacy only. It is read once at login for the v2 migration and then set to `nil`
   3. UI: a new tab is `ns.RegisterTab({...})` in `UI/Tab<Name>.lua` and returns row specs, so `Window.lua` needs no change. A page shown inside another tab is registered as `ns.Views.<name>`.
   4. New saved fields: lazy default, and a migration in an `OnInit` step if old data needs converting. Document the shape in §5.
   5. Add tests in `tests/<area>.test.mjs` using `luaVM({ files: [...] })` and the stubs (`GAIN`, `FIRE`, `ADVANCE`, `INBOX`, `BAGS`, ...). Errors the addon catches and reports land in `ERRORS`, and `run()` rethrows them, so they still fail the test.
-- **Checks today:** `npm test` (runs `node --test poller/*.test.mjs tests/*.test.mjs`, 325 tests passing at the time of writing) plus the luaparse syntax step in `.github/workflows/test.yml`. There is no `make check` yet.
+- **Checks today:** `npm test` (runs `node --test poller/*.test.mjs tests/*.test.mjs`, 334 tests passing at the time of writing) plus the luaparse syntax step in `.github/workflows/test.yml`. There is no `make check` yet.
 
 ## 9. Known issues / open questions
 

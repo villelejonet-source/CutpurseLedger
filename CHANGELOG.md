@@ -20,6 +20,14 @@ push a tag `vX.Y.Z`. The Release workflow builds the zip from that tag.
 
 ### Fixed
 
+- **Wrong auction house detected:** the addon could switch a character to
+  another auction house, even the other faction's, when you started a scan
+  right after opening the AH or when the price data was old. Prices and advice
+  then came from that house, and a fresh scan looked a day old. Detection now
+  only considers auction houses your character can use, needs 4 of its 5
+  searches answered, skips price data older than 6 hours, and doesn't run
+  during a scan. If your house is wrong now, type `/cl house` to see the list
+  and `/cl house <number>` to set it.
 - **Auction house setting from before 3.9:** it is now moved once, only to
   characters of that house's faction, and then removed. New characters and
   characters on the other faction no longer get it, and `/cl house auto` now

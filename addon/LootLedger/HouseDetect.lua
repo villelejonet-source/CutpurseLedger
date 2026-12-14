@@ -5,6 +5,14 @@
 -- common items whose quantity and price differ a lot between houses, compare the
 -- answers with each house in the data, and keep the clear winner.
 -- Runs at most once a day per character (and again if the result was unclear).
+--
+-- A wrong answer is worse than none (every price and advice would come from another
+-- house), so it only decides when it can:
+--   - only houses this character can use count: its faction's and the neutral ones
+--   - at least MIN_ANSWERS of the items asked about must be answered (two or three
+--     answers can match a wrong house "clearly")
+--   - the price data must be fresh: after FEED_MAX_HOURS it no longer looks like the AH
+--   - not during a full scan (Scan.lua), which gets in the way of the searches
 
 local ADDON, ns = ...
 local P = ns.Prices
@@ -13,6 +21,8 @@ local PROBES = 5            -- items to ask about
 local MIN_LISTED = 40       -- only items with a real market in every house
 local QUERY_GAP = 1.0       -- seconds between searches, to stay well under the AH throttle
 local REDETECT_DAYS = 1
+local MIN_ANSWERS = 4       -- of the PROBES asked (all of them when fewer were asked)
+local FEED_MAX_HOURS = 6    -- older price data can't tell the houses apart
 
 local running, results, queue, timer
 local function Feed() return type(LootLedgerPrices) == "table" and LootLedgerPrices or nil end
@@ -22,18 +32,47 @@ local function Supported()
     and C_AuctionHouse.GetCommoditySearchResultsQuantity and C_AuctionHouse.GetCommoditySearchResultInfo
 end
 
+-- Lowest price and quantity listed from a feed line "market,min,qty,...", or nil.
+local function MinQty(v)
+  if type(v) ~= "string" then return nil end
+  local min, qty = v:match("^%d+,(%d+),(%d+)")
+  return tonumber(min), tonumber(qty)
+end
+
+-- When the newest price data in the feed was made (unix time), or nil.
+local function FeedTime(feed)
+  local newest = type(feed.updated) == "number" and feed.updated or nil
+  for _, h in pairs(type(feed.houses) == "table" and feed.houses or {}) do
+    if type(h) == "table" and type(h.updated) == "number" and h.updated > (newest or 0) then newest = h.updated end
+  end
+  return newest
+end
+
+-- The houses this character can be at: its faction's and the neutral ones
+-- (every house when the faction isn't known). { [id] = house }
+local function Candidates(feed)
+  local faction = UnitFactionGroup and UnitFactionGroup("player") or (ns.db and ns.db.faction)
+  local out = {}
+  for id, h in pairs(type(feed.houses) == "table" and feed.houses or {}) do
+    if type(h) == "table" and type(h.items) == "table" then
+      local sided = h.faction == "Horde" or h.faction == "Alliance"
+      if not faction or not sided or h.faction == faction then out[id] = h end
+    end
+  end
+  return out
+end
+
 -- Pick items that tell the houses apart: listed in every house, with the
 -- biggest spread in quantity between houses.
 local function PickProbes(feed)
   local houses = {}
-  for id, h in pairs(feed.houses) do houses[#houses + 1] = h end
+  for _, h in pairs(Candidates(feed)) do houses[#houses + 1] = h end
   if #houses < 2 then return {} end
   local scored = {}
-  for itemID, s in pairs(houses[1].items) do
+  for itemID in pairs(houses[1].items) do
     local lo, hi, ok = math.huge, 0, true
     for _, h in ipairs(houses) do
-      local v = h.items[itemID]
-      local qty = v and tonumber(v:match("^%d+,%d+,(%d+)"))
+      local _, qty = MinQty(h.items[itemID])
       if not qty or qty < MIN_LISTED then ok = false; break end
       lo, hi = math.min(lo, qty), math.max(hi, qty)
     end
@@ -45,23 +84,29 @@ local function PickProbes(feed)
   return out
 end
 
-local function Finish()
+-- Stop without deciding (the AH closed, a scan started): the next AH visit tries again.
+local function Stop()
   running = false
   if timer then timer:Cancel(); timer = nil end
+end
+
+local function Scanning() return ns.Scan and ns.Scan.Running() end
+
+local function Finish()
+  local asked = running and #running or 0
+  Stop()
   local feed = Feed()
-  if not feed or #results == 0 then return end
+  if not feed or #results == 0 or Scanning() then return end
 
   -- Lower score = closer match. Quantity counts most; lowest price helps break ties.
   local scores = {}
-  for houseID, h in pairs(feed.houses) do
-    local score, n = 0, 0
+  for houseID, h in pairs(Candidates(feed)) do
+    local score = 0
     for _, r in ipairs(results) do
-      local v = h.items[r.id]
-      if v then
-        local _, min, qty = v:match("^(%d+),(%d+),(%d+)")
-        score = score + math.abs(math.log((r.qty + 1) / (tonumber(qty) + 1)))
-        if r.min and tonumber(min) > 0 then score = score + 0.5 * math.abs(math.log(r.min / tonumber(min))) end
-        n = n + 1
+      local min, qty = MinQty(h.items[r.id])
+      if qty then
+        score = score + math.abs(math.log((r.qty + 1) / (qty + 1)))
+        if r.min and r.min > 0 and min > 0 then score = score + 0.5 * math.abs(math.log(r.min / min)) end
       else
         score = score + 3
       end
@@ -70,7 +115,8 @@ local function Finish()
   end
   table.sort(scores, function(a, b) return a.score < b.score end)
   local best, second = scores[1], scores[2]
-  local clear = best and (not second or best.score < second.score * 0.5) and best.score < 0.6
+  local clear = #results >= math.min(MIN_ANSWERS, asked)
+    and best and (not second or best.score < second.score * 0.5) and best.score < 0.6
   ns.db.houseCheck = { at = time(), clear = clear and true or false }
   if not clear then return end
 
@@ -82,13 +128,14 @@ local function Finish()
   if current ~= best.id or how ~= "detected" then
     P.SetHouse(best.id, "detected")
     local h = feed.houses[best.id]
-    ns.Print(("Prices now use your auction house: %s %d (detected)."):format(h.name or "house", best.id))
+    ns.Print(("Prices now use your auction house: %s %d (detected)."):format(type(h.name) == "string" and h.name or "house", best.id))
     ns.Refresh()
   end
 end
 
 local function Next()
   if not running then return end  -- the AH closed (or detection finished) meanwhile
+  if Scanning() then Stop(); return end
   local itemID = table.remove(queue, 1)
   if not itemID then Finish(); return end
   local ok = pcall(C_AuctionHouse.SendSearchQuery, C_AuctionHouse.MakeItemKey(itemID),
@@ -100,6 +147,7 @@ end
 
 ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", function(itemID)
   if not running or not itemID then return end
+  if Scanning() then Stop(); return end
   local wanted = false
   for _, r in ipairs(results) do if r.id == itemID then return end end  -- already have it
   for _, id in ipairs(running) do if id == itemID then wanted = true end end
@@ -112,9 +160,11 @@ ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", function(itemID)
 end)
 
 function ns.DetectHouse(force)
-  if running or not Supported() then return false end
+  if running or not Supported() or Scanning() then return false end
   local feed = Feed()
   if not feed or not ns.db then return false end
+  local made = FeedTime(feed)
+  if not made or time() - made > FEED_MAX_HOURS * 3600 then return false end
   local check = ns.db.houseCheck
   if not force and check and check.clear and time() - check.at < REDETECT_DAYS * 86400 then return false end
   local probes = PickProbes(feed)
@@ -125,6 +175,4 @@ function ns.DetectHouse(force)
 end
 
 ns.On("AUCTION_HOUSE_SHOW", function() ns.DetectHouse(false) end)
-ns.On("AUCTION_HOUSE_CLOSED", function()
-  if running then running = false; if timer then timer:Cancel(); timer = nil end end
-end)
+ns.On("AUCTION_HOUSE_CLOSED", function() if running then Stop() end end)
